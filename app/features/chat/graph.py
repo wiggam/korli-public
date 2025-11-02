@@ -12,54 +12,87 @@ from app.features.chat.nodes import (
     correct_response
 )
 from langfuse.langchain import CallbackHandler as LangfuseCallbackHandler
+lf_handler = LangfuseCallbackHandler()
 
+
+def get_prompt_helper(state: ChatState) -> ChatPromptHelper:
+    """
+    Helper function to recreate ChatPromptHelper from persisted state fields.
+    
+    Since ChatPromptHelper is not serializable, we recreate it on-demand from
+    the basic fields (student_level, foreign_language, native_language) that ARE persisted.
+    
+    Args:
+        state: Current chat state with persisted language parameters
+        
+    Returns:
+        Recreated ChatPromptHelper instance
+    """
+    return ChatPromptHelper(
+        student_level=state["student_level"],
+        foreign_language=state["foreign_language"],
+        native_language=state["native_language"],
+    )
 
 
 def initialize_state(state: ChatState) -> Dict[str, Any]:
     """
-    Initialize node: Set up prompt_helper if not already initialized.
+    Initialize node: Validate that required language parameters are present.
     
-    This node checks if the state needs initialization (new conversation)
-    and creates the prompt_helper from the input parameters.
-    
-    For new conversations via LangGraph Studio, provide:
+    For new conversations, provide:
     - student_level: CEFR level (A1, A2, B1, B2, C1, C2)
     - foreign_language: Language being learned
     - native_language: Student's native language
+    - tutor_gender: Optional tutor gender preference (affects audio voice)
+    
+    For subsequent requests, these are loaded from the checkpoint automatically.
+    
+    Note: prompt_helper is NOT persisted - nodes should call get_prompt_helper(state)
+    to recreate it on-demand from the persisted fields.
     
     Returns:
-        Updated state with initialized prompt_helper
+        Updated state with only serializable fields
     """
-    # Check if already initialized (has prompt_helper)
-    if state.get("prompt_helper") is not None:
-        return {}  # Already initialized, no changes needed
+    # Debug: Log state contents
+    print(f"[initialize_state] State keys: {state.keys()}")
+    print(f"[initialize_state] student_level: {state.get('student_level')}")
+    print(f"[initialize_state] foreign_language: {state.get('foreign_language')}")
+    print(f"[initialize_state] native_language: {state.get('native_language')}")
     
-    # Get initialization parameters from state
-    student_level = state.get("student_level", "B2")
-    foreign_language = state.get("foreign_language", "Spanish (Spain)")
-    native_language = state.get("native_language", "English (US)")
+    # Get initialization parameters from state (loaded from checkpoint on subsequent requests)
+    student_level = state.get("student_level")
+    foreign_language = state.get("foreign_language")
+    native_language = state.get("native_language")
+    tutor_gender = state.get("tutor_gender")
     
-    # Create prompt helper
-    prompt_helper = ChatPromptHelper(
-        student_level=student_level,
-        foreign_language=foreign_language,
-        native_language=native_language,
-    )
+    # Validate required fields
+    if not all([student_level, foreign_language, native_language]):
+        raise ValueError(
+            f"Missing required initialization parameters. "
+            f"student_level={student_level}, "
+            f"foreign_language={foreign_language}, "
+            f"native_language={native_language}. "
+            f"These should be provided on first request and loaded from checkpoint on subsequent requests."
+        )
     
-    # Return initialized state
+    # Return only serializable fields - these will be persisted to checkpoint
+    # Nodes should call get_prompt_helper(state) to recreate the helper as needed
     return {
-        "prompt_helper": prompt_helper,
+        "student_level": student_level,
+        "foreign_language": foreign_language,
+        "native_language": native_language,
+        "tutor_gender": tutor_gender,
         "summary": state.get("summary", ""),
-        "correction_buffer": {} 
+        "corrections": state.get("corrections", {})
     }
 
-def route_after_init(state: ChatState) -> Literal["generate_initial_question", "call_model"]:
+def route_after_init(state: ChatState) -> Literal["generate_initial_question", "continue_conversation"]:
     """
     Route after initialization based on conversation state.
     
     Returns:
         - "generate_initial_question" if new conversation (no messages)
-        - "call_model" if ongoing conversation (has messages)
+        - "continue_conversation" if ongoing conversation (has messages)
     """
     has_messages = len(state.get("messages", [])) > 0
     
@@ -162,10 +195,12 @@ def create_chat_graph():
     # After summarization, end (return to user for next response)
     workflow.add_edge("summarize_conversation", END)
     
-    # Compile the graph (Langfuse SDK tracing is added in nodes.py)
-    lf_handler = LangfuseCallbackHandler()
-    return workflow.compile().with_config({"callbacks": [lf_handler]})
+    # Return the uncompiled workflow for runtime compilation with checkpointer
+    return workflow
 
 
-# Create the compiled graph instance
-chat_graph = create_chat_graph()
+# Create the workflow (uncompiled, to be compiled with checkpointer in runtime)
+chat_workflow = create_chat_graph()
+
+# Create compiled version with callbacks for LangGraph Studio (langgraph dev)
+chat_graph = chat_workflow.compile().with_config({"callbacks": [lf_handler], 'run_name': 'k0rli-dev-chat'})

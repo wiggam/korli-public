@@ -19,7 +19,12 @@ def generate_initial_question(state: ChatState) -> Dict[str, Any]:
     The greeting is simple ("Hello! How are you?") and shown in both
     the student's target (foreign) and native languages.
     """
-    prompt_helper: ChatPromptHelper = state["prompt_helper"]
+    # Recreate prompt_helper from persisted state fields
+    prompt_helper = ChatPromptHelper(
+        student_level=state["student_level"],
+        foreign_language=state["foreign_language"],
+        native_language=state["native_language"],
+    )
     
     # Build messages specifically for initial question generation
     native_language_greeting: str = get_language_greeting(prompt_helper.native_language)
@@ -41,7 +46,12 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
     
     Stores foreign language in message content, translation in metadata.
     """
-    prompt_helper: ChatPromptHelper = state["prompt_helper"]
+    # Recreate prompt_helper from persisted state fields
+    prompt_helper = ChatPromptHelper(
+        student_level=state["student_level"],
+        foreign_language=state["foreign_language"],
+        native_language=state["native_language"],
+    )
     summary: str = state.get("summary", "")
 
     # Build messages with proper system prompt
@@ -105,7 +115,12 @@ async def summarize_conversation(state: ChatState) -> Dict[str, Any]:
     2. Summarize the older messages in the foreign language
     3. Store summary separately, remove old messages
     """
-    prompt_helper: ChatPromptHelper = state["prompt_helper"]
+    # Recreate prompt_helper from persisted state fields
+    prompt_helper = ChatPromptHelper(
+        student_level=state["student_level"],
+        foreign_language=state["foreign_language"],
+        native_language=state["native_language"],
+    )
     
     # Split messages: older ones to summarize vs recent ones to keep
     messages_to_summarize = state["messages"][:-MESSAGES_TO_KEEP]
@@ -147,7 +162,12 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
     Analyzes the last user message and provides corrections if needed.
     Stores correction information in the corrections dict keyed by message ID.
     """
-    prompt_helper: ChatPromptHelper = state["prompt_helper"]
+    # Recreate prompt_helper from persisted state fields
+    prompt_helper = ChatPromptHelper(
+        student_level=state["student_level"],
+        foreign_language=state["foreign_language"],
+        native_language=state["native_language"],
+    )
     message: BaseMessage = state["messages"][-1]
 
     # Create human correction prompt
@@ -167,6 +187,7 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
     thread_id = config.get("configurable", {}).get("thread_id")
 
     # Generate audio, if necessary
+    audio_url = None
     if response.corrected:
         audio_result = await generate_audio(
             text=response.corrected_foreign_language,
@@ -175,12 +196,13 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
             thread_id=thread_id,
             storage="supabase"
         )
+        audio_url = audio_result["url"]
     
     correction_record: CorrectionRecord = {
         "corrected_message": response.corrected_foreign_language if response.corrected else "",
         "translation": response.native_language_message,
         "corrected": response.corrected,
-        "audio_url": audio_result["url"] if response.corrected else None
+        "audio_url": audio_url
     }
 
     return {"corrections": {message.id: correction_record}}
