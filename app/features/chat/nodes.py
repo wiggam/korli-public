@@ -8,7 +8,7 @@ from app.features.chat.state import ChatState, CorrectionRecord
 from app.features.chat.config import MESSAGES_BEFORE_SUMMARY, MESSAGES_TO_KEEP, GENDER_TO_VOICE
 from app.features.prompts.chat.prompt_utils import ChatPromptHelper
 from app.features.chat.models import LLMTurn, LLMSummary, LLMResponseCorrection
-from app.services.language_validation import get_language_greeting, get_language_topic
+from app.services.language_validation import get_language_greeting, get_language_topic, get_greeting_audio_url
 from app.services.audio import generate_audio
 
 def generate_initial_question(state: ChatState) -> Dict[str, Any]:
@@ -18,6 +18,7 @@ def generate_initial_question(state: ChatState) -> Dict[str, Any]:
     Uses pre-defined A1-level greetings from the language map.
     The greeting is simple ("Hello! How are you?") and shown in both
     the student's target (foreign) and native languages.
+    Includes pre-generated audio URL based on student level and tutor gender.
     """
     # Recreate prompt_helper from persisted state fields
     prompt_helper = ChatPromptHelper(
@@ -33,9 +34,20 @@ def generate_initial_question(state: ChatState) -> Dict[str, Any]:
         native_language_greeting = f"{native_language_greeting} {get_language_topic(prompt_helper.native_language)}"
         foreign_language_greeting = f"{foreign_language_greeting} {get_language_topic(prompt_helper.foreign_language)}"
 
+    # Get pre-generated audio URL for the greeting
+    tutor_gender = state.get("tutor_gender", "female")
+    audio_url = get_greeting_audio_url(
+        language=prompt_helper.foreign_language,
+        student_level=state["student_level"],
+        gender=tutor_gender
+    )
+
     ai_message = AIMessage(
         content=foreign_language_greeting,
-        additional_kwargs={"translation": native_language_greeting}
+        additional_kwargs={
+            "translation": native_language_greeting,
+            "audio_url": audio_url
+        }
     )
     
     return {"messages": [ai_message]}

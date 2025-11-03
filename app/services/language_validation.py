@@ -3,6 +3,7 @@ Language validation service for the application.
 Provides validation for supported languages across chat and lesson features.
 """
 
+import os
 from typing import List, Dict, Optional
 
 # Language map with ISO 639-1 codes for OpenAI Whisper STT and simple A1/A2-friendly greetings
@@ -345,6 +346,42 @@ class LanguageValidator:
         validated = LanguageValidator.validate_language(language)
         return LANGUAGE_MAP.get(validated, {}).get("topic")
 
+    @staticmethod
+    def get_greeting_audio_url(language: str, student_level: str, gender: str) -> Optional[str]:
+        """
+        Build the greeting audio URL dynamically based on student level and gender.
+        
+        URL pattern: {SUPABASE_URL}/storage/v1/object/public/audio-bucket/greetings/{language}/{type}_{gender}.mp3
+        
+        Args:
+            language: The language name (e.g., "English")
+            student_level: The student's CEFR level (e.g., "A1", "A2", "B1", etc.)
+            gender: Either "male" or "female"
+        
+        Returns:
+            The audio URL, or None if Supabase URL not configured
+        """
+        # Validate language first
+        validated = LanguageValidator.validate_language(language)
+        
+        # Get Supabase URL from environment
+        supabase_url = os.getenv("SUPABASE_URL")
+        if not supabase_url:
+            return None
+        
+        # Sanitize language name for URL (lowercase, replace spaces/parens with underscores)
+        sanitized_language = validated.lower()
+        sanitized_language = sanitized_language.replace(" ", "_").replace("(", "").replace(")", "")
+        
+        # Determine audio type based on student level
+        # A1/A2 levels use greeting only, others use greeting + topic
+        audio_type = "greeting" if student_level in ["A1", "A2"] else "greeting_topic"
+        
+        # Build URL dynamically
+        url = f"{supabase_url}/storage/v1/object/public/audio-bucket/greetings/{sanitized_language}/{audio_type}_{gender}.mp3"
+        
+        return url
+
 
 # Convenience functions
 def validate_language(language: str) -> str:
@@ -361,3 +398,7 @@ def get_language_greeting(language: str) -> Optional[str]:
 
 def get_language_topic(language: str) -> Optional[str]:
     return LanguageValidator.get_language_topic(language)
+
+def get_greeting_audio_url(language: str, student_level: str, gender: str) -> Optional[str]:
+    """Get the appropriate greeting audio URL based on student level and gender."""
+    return LanguageValidator.get_greeting_audio_url(language, student_level, gender)

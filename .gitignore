@@ -150,4 +150,5 @@ cython_debug/
 .langgraph_api/
 TODO
 app/features/prompts/
+scripts/
 
