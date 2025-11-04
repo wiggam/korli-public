@@ -5,7 +5,9 @@ from typing import AsyncGenerator, Dict, Any, Optional
 from fastapi import APIRouter, Request, HTTPException, status, Depends, Body
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-import uuid
+import uuid, json
+
+from app.interfaces.streaming_presenter import consolidated_stream
 
 router = APIRouter()
 
@@ -119,7 +121,6 @@ async def chat_invoke(
         error_detail = f"Graph invoke failed: {type(e).__name__}: {str(e) or 'Unknown error'}"
         raise HTTPException(status_code=500, detail=error_detail) from e
 
-
 @router.post("/chat/stream")
 async def chat_stream(
     body: ChatInput = Depends(validate_init),
@@ -130,17 +131,11 @@ async def chat_stream(
     config = {"configurable": {"thread_id": thread_id}}
 
     async def event_generator() -> AsyncGenerator[str, None]:
+        # Optional initial comment with thread id
         yield f": thread_id {thread_id}\n\n"
-        try:
-            async for ev in graph.astream_events(state, config=config, version="v2"):
-                yield f"data: {ev}\n\n"
-        except Exception as e:
-            # Log full error details for debugging
-            import traceback
-            print(f"Graph stream error: {type(e).__name__}: {e}")
-            print(traceback.format_exc())
-            error_msg = str(e) or 'Unknown error'
-            yield f"data: {{\"error\": \"{type(e).__name__}: {error_msg}\"}}\n\n"
+        async with consolidated_stream(graph, state, config) as events:
+            async for chunk in events:
+                yield chunk
 
     return StreamingResponse(
         event_generator(),
@@ -148,5 +143,6 @@ async def chat_stream(
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",  # helps with nginx buffering
         },
     )
