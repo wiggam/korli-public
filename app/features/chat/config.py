@@ -14,3 +14,6 @@ MESSAGES_TO_KEEP: Final[int] = 20
 GENDER_TO_VOICE = {"male": "ash", "female": "shimmer"}
 
 
+# Audio Instructions
+AI_AUDIO_INSTRUCTIONS = "You are a friendly and natural-sounding foreign language tutor. Speak clearly, with accurate pronunciation and a warm tone. Emphasize correct intonation for learners."
+USER_CORRECTION_AUDIO_INSTRUCTIONS = "Read the sentence naturally and clearly, focusing on pronunciation accuracy and rhythm. Maintain a neutral tone suitable for pronunciation practice."

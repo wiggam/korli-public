@@ -86,8 +86,9 @@ async def _tts_generate(text: str,
     }
     
     # Add instructions parameter (only supported by gpt-4o-mini-tts)
-    if instructions is not None:
+    if instructions:
         payload["instructions"] = instructions
+
     
     async with aio_timeout(REQUEST_TIMEOUT):
         async with _get_session().post(url, headers=headers, json=payload) as r:

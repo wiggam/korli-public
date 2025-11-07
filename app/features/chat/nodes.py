@@ -5,7 +5,7 @@ from langchain_core.messages import SystemMessage, HumanMessage, RemoveMessage, 
 from langchain_core.runnables import RunnableConfig
 from app.services.llm import llm_response, llm_summary, llm_response_correction
 from app.features.chat.state import ChatState, CorrectionRecord
-from app.features.chat.config import MESSAGES_BEFORE_SUMMARY, MESSAGES_TO_KEEP, GENDER_TO_VOICE
+from app.features.chat.config import MESSAGES_BEFORE_SUMMARY, MESSAGES_TO_KEEP, GENDER_TO_VOICE, AI_AUDIO_INSTRUCTIONS, USER_CORRECTION_AUDIO_INSTRUCTIONS
 from app.features.prompts.chat.prompt_utils import ChatPromptHelper
 from app.features.chat.models import LLMTurn, LLMSummary, LLMResponseCorrection
 from app.services.language_validation import get_language_greeting, get_language_topic, get_greeting_audio_url
@@ -95,7 +95,8 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
         voice=GENDER_TO_VOICE.get(state.get("tutor_gender", "male"), "ash"),
         filename_prefix="chat",
         thread_id=thread_id,
-        storage="supabase"
+        storage="supabase",
+        instructions=AI_AUDIO_INSTRUCTIONS
     )
     
     # Store foreign language message with translation and audio URL in metadata
@@ -206,7 +207,8 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
             voice=GENDER_TO_VOICE.get(state.get("tutor_gender", "female"), "shimmer"),
             filename_prefix="chat",
             thread_id=thread_id,
-            storage="supabase"
+            storage="supabase",
+            instructions=USER_CORRECTION_AUDIO_INSTRUCTIONS
         )
         audio_url = audio_result["url"]
     

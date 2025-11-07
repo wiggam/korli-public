@@ -402,3 +402,6 @@ def get_language_topic(language: str) -> Optional[str]:
 def get_greeting_audio_url(language: str, student_level: str, gender: str) -> Optional[str]:
     """Get the appropriate greeting audio URL based on student level and gender."""
     return LanguageValidator.get_greeting_audio_url(language, student_level, gender)
+
+def get_language_code(language: str) -> Optional[str]:
+    return LanguageValidator.get_language_code(language)
