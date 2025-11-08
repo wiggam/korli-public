@@ -3,6 +3,8 @@ Shared Supabase Upload Utility
 
 This module provides a unified Supabase upload function that can be used by 
 all audio services (Google TTS, OpenAI TTS, etc.) to avoid code duplication.
+
+Concurrency management: Uses centralized semaphore system to control concurrent uploads.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from tenacity import (
 )
 
 from ..http_utils import create_tcp_connector
+from ..concurrency import supabase_limits
 
 # ───────────────────────────────────────
 # Config & Constants
@@ -66,30 +69,32 @@ async def close_session() -> None:
 async def upload_audio_to_supabase(audio_bytes: bytes, filename: str, *, upsert: bool = False) -> str:
     """
     Uploads audio file to Supabase and returns a URL.
+    
+    Uses centralized concurrency management to control upload rate.
     """
-    if not SUPABASE_URL or not SUPABASE_KEY:
-        raise RuntimeError("Missing SUPABASE_URL or SUPABASE_KEY")
+    async with supabase_limits():
+        if not SUPABASE_URL or not SUPABASE_KEY:
+            raise RuntimeError("Missing SUPABASE_URL or SUPABASE_KEY")
 
-    url = f"{SUPABASE_URL}/storage/v1/object/{BUCKET_NAME}/{filename}"
-    headers = {
-        # New keys: use the Secret key on the server
-        "Authorization": f"Bearer {SUPABASE_KEY}",
-        "apikey": SUPABASE_KEY,  # recommended for REST calls
-        "Content-Type": "audio/mpeg",
-        "Cache-Control": "public, max-age=31536000",
-    }
-    if upsert:
-        headers["x-upsert"] = "true"
+        url = f"{SUPABASE_URL}/storage/v1/object/{BUCKET_NAME}/{filename}"
+        headers = {
+            # New keys: use the Secret key on the server
+            "Authorization": f"Bearer {SUPABASE_KEY}",
+            "apikey": SUPABASE_KEY,  # recommended for REST calls
+            "Content-Type": "audio/mpeg",
+            "Cache-Control": "public, max-age=31536000",
+        }
+        if upsert:
+            headers["x-upsert"] = "true"
 
-    session = _get_session()
-    async with aio_timeout(REQUEST_TIMEOUT):
-        async with session.put(url, data=audio_bytes, headers=headers) as resp:
-            if not (200 <= resp.status < 300):
-                error_text = await resp.text()
-                raise RuntimeError(f"Supabase upload failed ({resp.status}): {error_text}")
+        session = _get_session()
+        async with aio_timeout(REQUEST_TIMEOUT):
+            async with session.put(url, data=audio_bytes, headers=headers) as resp:
+                if not (200 <= resp.status < 300):
+                    error_text = await resp.text()
+                    raise RuntimeError(f"Supabase upload failed ({resp.status}): {error_text}")
 
-
-    return f"{SUPABASE_URL}/storage/v1/object/public/{BUCKET_NAME}/{filename}"
+        return f"{SUPABASE_URL}/storage/v1/object/public/{BUCKET_NAME}/{filename}"
 
 
 # ───────────────────────────────────────

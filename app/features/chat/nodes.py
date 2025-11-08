@@ -10,6 +10,7 @@ from app.features.prompts.chat.prompt_utils import ChatPromptHelper
 from app.features.chat.models import LLMTurn, LLMSummary, LLMResponseCorrection
 from app.services.language_validation import get_language_greeting, get_language_topic, get_greeting_audio_url
 from app.services.audio import generate_audio
+from app.services.concurrency import openai_limits
 
 def generate_initial_question(state: ChatState) -> Dict[str, Any]:
     """
@@ -80,11 +81,10 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
             SystemMessage(content=prompt_helper.system_prompt)
         ] + state["messages"]
     
-    for message in messages:
-        print(message)
     # Get structured response with both foreign and native language messages
     structured_llm = llm_response().with_structured_output(LLMTurn)
-    response: LLMTurn = await structured_llm.ainvoke(messages)
+    async with openai_limits():
+        response: LLMTurn = await structured_llm.ainvoke(messages)
 
     # Get thread_id from config for organizing audio files
     thread_id = config.get("configurable", {}).get("thread_id")
@@ -158,7 +158,8 @@ async def summarize_conversation(state: ChatState) -> Dict[str, Any]:
     
     # Get structured summary response
     structured_llm = llm_summary().with_structured_output(LLMSummary)
-    response: LLMSummary = await structured_llm.ainvoke(summary_messages)
+    async with openai_limits():
+        response: LLMSummary = await structured_llm.ainvoke(summary_messages)
     
     # Delete the old messages that were summarized
     delete_messages: List[RemoveMessage] = [RemoveMessage(id=m.id) for m in messages_to_summarize]
@@ -194,7 +195,8 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
 
     # Get structured response correction
     structured_llm = llm_response_correction().with_structured_output(LLMResponseCorrection)
-    response: LLMResponseCorrection = await structured_llm.ainvoke(messages)
+    async with openai_limits():
+        response: LLMResponseCorrection = await structured_llm.ainvoke(messages)
 
     # Get thread_id from config for organizing audio files
     thread_id = config.get("configurable", {}).get("thread_id")

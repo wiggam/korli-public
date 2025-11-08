@@ -5,23 +5,18 @@ from contextlib import AsyncExitStack
 from collections import defaultdict
 from typing import Dict
 
-# ---- knobs (tune for your traffic) ----
-GLOBAL_LIMIT        = 100   # everything combined
-OPENAI_LIMIT        = 20    # LLM + TTS/STT
-SUPABASE_LIMIT      = 10    # uploads / list / remove
-OTHER_IO_LIMIT      = 30    # e.g., misc HTTP APIs, disk, etc.
-PER_USER_AUDIO_LIMIT = 2    # fairness for audio pipelines
+# ============================================================================
+# TUNABLES: Adjust these constants to control concurrency limits
+# ============================================================================
+# TODO: Move these to environment variables for runtime configuration
+# 
+OPENAI_LIMIT        = 25    # OpenAI API (LLM + TTS/STT)
+SUPABASE_LIMIT      = 10    # Supabase (uploads / list / remove)
+# ============================================================================
 
 # ---- global pools (process-scoped) ----
-GLOBAL_SEM   = asyncio.Semaphore(GLOBAL_LIMIT)
 OPENAI_SEM   = asyncio.Semaphore(OPENAI_LIMIT)
 SUPABASE_SEM = asyncio.Semaphore(SUPABASE_LIMIT)
-OTHER_IO_SEM = asyncio.Semaphore(OTHER_IO_LIMIT)
-
-# Optional per-user map (process-scoped)
-_per_user_audio: Dict[str, asyncio.Semaphore] = defaultdict(
-    lambda: asyncio.Semaphore(PER_USER_AUDIO_LIMIT)
-)
 
 class _SemCtx:
     def __init__(self, sem: asyncio.Semaphore): self.sem = sem
@@ -50,13 +45,8 @@ class LimitGroup:
         return await self._stack.__aexit__(*exc)
 
 # Convenience factories (keeps call sites tidy)
-def openai_limits(user_id: str | None = None) -> LimitGroup:
-    if user_id:
-        return LimitGroup(GLOBAL_SEM, OPENAI_SEM, _per_user_audio[user_id])
-    return LimitGroup(GLOBAL_SEM, OPENAI_SEM)
+def openai_limits() -> LimitGroup:
+    return LimitGroup(OPENAI_SEM)
 
 def supabase_limits() -> LimitGroup:
-    return LimitGroup(GLOBAL_SEM, SUPABASE_SEM)
-
-def other_io_limits() -> LimitGroup:
-    return LimitGroup(GLOBAL_SEM, OTHER_IO_SEM)
+    return LimitGroup(SUPABASE_SEM)

@@ -5,7 +5,7 @@ Async OpenAI TTS & Whisper v3 Service
 - TTS: Generates speech from text using OpenAI's TTS API.
 - STT: Transcribes short voice clips (≤25 s) to text.
 - Optionally caches the raw audio + transcript to Supabase.
-- Concurrency-safe: one global aiohttp.ClientSession + semaphore.
+- Concurrency-safe: one global aiohttp.ClientSession + centralized semaphore management.
 
 Typical use:
 -------------
@@ -20,23 +20,22 @@ Close the session with `await close_session()` at shutdown.
 
 from __future__ import annotations
 
-import os, asyncio
+import os
 from typing import Optional, Union
+from asyncio import timeout as aio_timeout, TimeoutError as AsyncioTimeoutError
 
 import aiohttp
-from asyncio import timeout as aio_timeout
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from ..http_utils import create_tcp_connector
 from .config import TTS_MODEL, STT_MODEL
+from ..concurrency import openai_limits
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 REQUEST_TIMEOUT = 30
 MAX_RETRIES     = 5
-CONCURRENCY_LIMIT = 20
 
 _session: Optional[aiohttp.ClientSession] = None
-STT_SEM = asyncio.Semaphore(CONCURRENCY_LIMIT)
 
 
 def _get_session() -> aiohttp.ClientSession:
@@ -64,7 +63,7 @@ async def close_session() -> None:
 @retry(
     stop=stop_after_attempt(MAX_RETRIES),
     wait=wait_exponential(multiplier=1, min=1, max=6),
-    retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError))
+    retry=retry_if_exception_type((aiohttp.ClientError, AsyncioTimeoutError))
 )
 async def _tts_generate(text: str,
                         voice: str = "alloy",
@@ -128,7 +127,7 @@ async def generate_speech(
     bytes
         MP3 audio data
     """
-    async with STT_SEM:
+    async with openai_limits():
         return await _tts_generate(text, voice=voice, model=model, speed=speed, instructions=instructions)
 
 
@@ -139,7 +138,7 @@ async def generate_speech(
 @retry(
     stop=stop_after_attempt(MAX_RETRIES),
     wait=wait_exponential(multiplier=1, min=1, max=6),
-    retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError))
+    retry=retry_if_exception_type((aiohttp.ClientError, AsyncioTimeoutError))
 )
 async def _whisper(bytes_data: bytes,
                    lang_code: str | None = None,
@@ -171,6 +170,6 @@ async def transcribe_audio(
     lang_code: str | None = None,
     prompt: str | None = None
 ) -> str:
-    """Public helper: wraps semaphore + whisper call."""
-    async with STT_SEM:
+    """Public helper: wraps centralized concurrency limits + whisper call."""
+    async with openai_limits():
         return await _whisper(audio, lang_code=lang_code, prompt=prompt)

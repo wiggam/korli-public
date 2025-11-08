@@ -22,6 +22,27 @@ def preserve_existing(existing: Optional[Any], new: Optional[Any]) -> Optional[A
     return new if new is not None else existing
 
 
+def merge_dicts(existing: Optional[Dict], new: Optional[Dict]) -> Dict:
+    """
+    Reducer that merges new dict entries into existing dict.
+    
+    Allows corrections to accumulate over the conversation rather than
+    being replaced on each update.
+    
+    Args:
+        existing: Current dict from the checkpoint
+        new: New dict entries to merge
+        
+    Returns:
+        Merged dictionary with both existing and new entries
+    """
+    if existing is None:
+        return new or {}
+    if new is None:
+        return existing
+    return {**existing, **new}
+
+
 class CorrectionRecord(TypedDict, total=False):
     corrected_message: str          # final foreign-language text (corrected or same as original)
     translation: str                # translation of corrected_message
@@ -63,5 +84,5 @@ class ChatState(MessagesState):
     
     # Core state (also persisted)
     summary: str
-    corrections: Dict[str, CorrectionRecord]
+    corrections: Annotated[Dict[str, CorrectionRecord], merge_dicts]
     
