@@ -12,7 +12,7 @@ from app.services.language_validation import get_language_greeting, get_language
 from app.services.audio import generate_audio
 from app.services.concurrency import openai_limits
 
-def generate_initial_question(state: ChatState) -> Dict[str, Any]:
+def generate_initial_question(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
     """
     Generate the opening greeting for the conversation.
     
@@ -21,24 +21,30 @@ def generate_initial_question(state: ChatState) -> Dict[str, Any]:
     the student's target (foreign) and native languages.
     Includes pre-generated audio URL based on student level and tutor gender.
     """
+    # Get langfuse client from config (passed through from app.state)
+    langfuse_client = config.get("configurable", {}).get("langfuse_client")
+    
     # Recreate prompt_helper from persisted state fields
-    prompt_helper = ChatPromptHelper(
-        student_level=state["student_level"],
-        foreign_language=state["foreign_language"],
-        native_language=state["native_language"],
-    )
+    # Note: For initial question, we don't actually use prompts, so langfuse_client can be None
+    # But we keep the signature consistent with other nodes
+    # prompt_helper = ChatPromptHelper(
+    #     student_level=state["student_level"],
+    #     foreign_language=state["foreign_language"],
+    #     native_language=state["native_language"],
+    #     langfuse_client=langfuse_client,
+    # )
     
     # Build messages specifically for initial question generation
-    native_language_greeting: str = get_language_greeting(prompt_helper.native_language)
-    foreign_language_greeting: str = get_language_greeting(prompt_helper.foreign_language)
+    native_language_greeting: str = get_language_greeting(state["native_language"])
+    foreign_language_greeting: str = get_language_greeting(state["foreign_language"])
     if state.get("student_level") not in ["A1", "A2"]:
-        native_language_greeting = f"{native_language_greeting} {get_language_topic(prompt_helper.native_language)}"
-        foreign_language_greeting = f"{foreign_language_greeting} {get_language_topic(prompt_helper.foreign_language)}"
+        native_language_greeting = f"{native_language_greeting} {get_language_topic(state['native_language'])}"
+        foreign_language_greeting = f"{foreign_language_greeting} {get_language_topic(state['foreign_language'])}"
 
     # Get pre-generated audio URL for the greeting
     tutor_gender = state.get("tutor_gender", "female")
     audio_url = get_greeting_audio_url(
-        language=prompt_helper.foreign_language,
+        language=state["foreign_language"],
         student_level=state["student_level"],
         gender=tutor_gender
     )
@@ -59,11 +65,17 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
     
     Stores foreign language in message content, translation in metadata.
     """
+    # Get resources from config (passed through from app.state)
+    langfuse_client = config.get("configurable", {}).get("langfuse_client")
+    openai_session = config.get("configurable", {}).get("openai_session")
+    supabase_session = config.get("configurable", {}).get("supabase_session")
+    
     # Recreate prompt_helper from persisted state fields
     prompt_helper = ChatPromptHelper(
         student_level=state["student_level"],
         foreign_language=state["foreign_language"],
         native_language=state["native_language"],
+        langfuse_client=langfuse_client,
     )
     summary: str = state.get("summary", "")
 
@@ -91,6 +103,8 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
 
     # Generate audio for the response and upload to Supabase
     audio_result = await generate_audio(
+        openai_session=openai_session,
+        supabase_session=supabase_session,
         text=response.foreign_language_message,
         voice=GENDER_TO_VOICE.get(state.get("tutor_gender", "male"), "ash"),
         filename_prefix="chat",
@@ -119,7 +133,7 @@ def should_summarize(state: ChatState) -> bool:
     """
     return len(state["messages"]) > MESSAGES_BEFORE_SUMMARY
 
-async def summarize_conversation(state: ChatState) -> Dict[str, Any]:
+async def summarize_conversation(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
     """
     Manage conversation history with rolling summaries.
     
@@ -128,11 +142,15 @@ async def summarize_conversation(state: ChatState) -> Dict[str, Any]:
     2. Summarize the older messages in the foreign language
     3. Store summary separately, remove old messages
     """
+    # Get langfuse client from config
+    langfuse_client = config.get("configurable", {}).get("langfuse_client")
+    
     # Recreate prompt_helper from persisted state fields
     prompt_helper = ChatPromptHelper(
         student_level=state["student_level"],
         foreign_language=state["foreign_language"],
         native_language=state["native_language"],
+        langfuse_client=langfuse_client,
     )
     
     # Split messages: older ones to summarize vs recent ones to keep
@@ -176,11 +194,17 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
     Analyzes the last user message and provides corrections if needed.
     Stores correction information in the corrections dict keyed by message ID.
     """
+    # Get resources from config
+    langfuse_client = config.get("configurable", {}).get("langfuse_client")
+    openai_session = config.get("configurable", {}).get("openai_session")
+    supabase_session = config.get("configurable", {}).get("supabase_session")
+    
     # Recreate prompt_helper from persisted state fields
     prompt_helper = ChatPromptHelper(
         student_level=state["student_level"],
         foreign_language=state["foreign_language"],
         native_language=state["native_language"],
+        langfuse_client=langfuse_client,
     )
     message: BaseMessage = state["messages"][-1]
 
@@ -205,6 +229,8 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
     audio_url = None
     if response.corrected:
         audio_result = await generate_audio(
+            openai_session=openai_session,
+            supabase_session=supabase_session,
             text=response.corrected_foreign_language,
             voice=GENDER_TO_VOICE.get(state.get("tutor_gender", "female"), "shimmer"),
             filename_prefix="chat",

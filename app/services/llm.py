@@ -1,10 +1,8 @@
 import os
-import dotenv
 from typing import Optional
 from langchain_openai import ChatOpenAI
 
-dotenv.load_dotenv()
-
+# Environment variables are loaded in main.py before any imports
 _OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 # Defaults (override via env)

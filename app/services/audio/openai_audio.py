@@ -5,17 +5,17 @@ Async OpenAI TTS & Whisper v3 Service
 - TTS: Generates speech from text using OpenAI's TTS API.
 - STT: Transcribes short voice clips (≤25 s) to text.
 - Optionally caches the raw audio + transcript to Supabase.
-- Concurrency-safe: one global aiohttp.ClientSession + centralized semaphore management.
+- Concurrency-safe: centralized semaphore management.
 
 Typical use:
 -------------
 # TTS
-audio_bytes = await generate_speech(text="Hello world", voice="alloy")
+audio_bytes = await generate_speech(session, text="Hello world", voice="alloy")
 
 # STT
-text = await transcribe_audio(audio_bytes, lang_code="ru")
+text = await transcribe_audio(session, audio_bytes, lang_code="ru")
 
-Close the session with `await close_session()` at shutdown.
+Session is managed by FastAPI startup/shutdown lifecycle.
 """
 
 from __future__ import annotations
@@ -27,33 +27,12 @@ from asyncio import timeout as aio_timeout, TimeoutError as AsyncioTimeoutError
 import aiohttp
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
-from ..http_utils import create_tcp_connector
 from .config import TTS_MODEL, STT_MODEL
 from ..concurrency import openai_limits
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 REQUEST_TIMEOUT = 30
 MAX_RETRIES     = 5
-
-_session: Optional[aiohttp.ClientSession] = None
-
-
-def _get_session() -> aiohttp.ClientSession:
-    global _session
-    if _session is None or _session.closed:
-        connector = create_tcp_connector()
-        _session = aiohttp.ClientSession(
-            connector=connector,
-            timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
-        )
-    return _session
-
-
-async def close_session() -> None:
-    global _session
-    if _session and not _session.closed:
-        await _session.close()
-    _session = None
 
 
 # ───────────────────────────────────────
@@ -65,7 +44,8 @@ async def close_session() -> None:
     wait=wait_exponential(multiplier=1, min=1, max=6),
     retry=retry_if_exception_type((aiohttp.ClientError, AsyncioTimeoutError))
 )
-async def _tts_generate(text: str,
+async def _tts_generate(session: aiohttp.ClientSession,
+                        text: str,
                         voice: str = "alloy",
                         model: str = TTS_MODEL,
                         speed: float = 1.0,
@@ -90,13 +70,14 @@ async def _tts_generate(text: str,
 
     
     async with aio_timeout(REQUEST_TIMEOUT):
-        async with _get_session().post(url, headers=headers, json=payload) as r:
+        async with session.post(url, headers=headers, json=payload) as r:
             if r.status != 200:
                 raise RuntimeError(f"OpenAI TTS {r.status}: {await r.text()}")
             return await r.read()
 
 
 async def generate_speech(
+    session: aiohttp.ClientSession,
     text: str,
     *,
     voice: str = "alloy",
@@ -109,6 +90,8 @@ async def generate_speech(
     
     Parameters
     ----------
+    session : aiohttp.ClientSession
+        The aiohttp session to use (from app.state)
     text : str
         The text to convert to speech
     voice : str
@@ -128,7 +111,7 @@ async def generate_speech(
         MP3 audio data
     """
     async with openai_limits():
-        return await _tts_generate(text, voice=voice, model=model, speed=speed, instructions=instructions)
+        return await _tts_generate(session, text, voice=voice, model=model, speed=speed, instructions=instructions)
 
 
 # ───────────────────────────────────────
@@ -140,7 +123,8 @@ async def generate_speech(
     wait=wait_exponential(multiplier=1, min=1, max=6),
     retry=retry_if_exception_type((aiohttp.ClientError, AsyncioTimeoutError))
 )
-async def _whisper(bytes_data: bytes,
+async def _whisper(session: aiohttp.ClientSession,
+                   bytes_data: bytes,
                    lang_code: str | None = None,
                    prompt: str | None = None,
                    model: str = STT_MODEL) -> str:
@@ -157,7 +141,7 @@ async def _whisper(bytes_data: bytes,
     if prompt:    form.add_field("prompt", prompt)
 
     async with aio_timeout(REQUEST_TIMEOUT):
-        async with _get_session().post(url, headers=headers, data=form) as r:
+        async with session.post(url, headers=headers, data=form) as r:
             if r.status != 200:
                 raise RuntimeError(f"Whisper {r.status}: {await r.text()}")
             data = await r.json()
@@ -165,11 +149,30 @@ async def _whisper(bytes_data: bytes,
 
 
 async def transcribe_audio(
+    session: aiohttp.ClientSession,
     audio: bytes,
     *,
     lang_code: str | None = None,
     prompt: str | None = None
 ) -> str:
-    """Public helper: wraps centralized concurrency limits + whisper call."""
+    """
+    Transcribe audio to text using OpenAI Whisper.
+    
+    Parameters
+    ----------
+    session : aiohttp.ClientSession
+        The aiohttp session to use (from app.state)
+    audio : bytes
+        Audio data to transcribe
+    lang_code : str, optional
+        Language code hint (e.g., "ru", "en")
+    prompt : str, optional
+        Optional prompt to guide transcription
+        
+    Returns
+    -------
+    str
+        Transcribed text
+    """
     async with openai_limits():
-        return await _whisper(audio, lang_code=lang_code, prompt=prompt)
+        return await _whisper(session, audio, lang_code=lang_code, prompt=prompt)

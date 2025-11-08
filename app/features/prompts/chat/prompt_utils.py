@@ -1,15 +1,16 @@
 
 from typing import Tuple, List
 from langchain_core.messages import BaseMessage
+from langfuse import Langfuse
 
 from app.features.prompts.level_information import level_information
 from app.features.prompts.langfuse_prompt import LangfusePrompt
 
 
 class ChatPromptHelper:
-  def __init__(self, student_level: str, foreign_language: str, native_language: str):
+  def __init__(self, student_level: str, foreign_language: str, native_language: str, langfuse_client: Langfuse):
     # Load Langfuse prompts (leverages SDK's 60s cache for freshness)
-    self.langfuse_prompts = LangfusePrompt()
+    self.langfuse_prompts = LangfusePrompt(langfuse_client)
 
     # Variables (assume these are already validated by the calling code)
     self.student_level = student_level

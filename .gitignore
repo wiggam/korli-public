@@ -154,4 +154,4 @@ app/features/prompts/chat/initial_question/
 app/features/prompts/chat/response_correction/
 app/features/prompts/chat/summary/
 scripts/
-
+REFACTORING_SUMMARY.md

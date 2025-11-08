@@ -1,7 +1,7 @@
 {
 	"dependencies": ["."],
 	"graphs": {
-		"chat": "./app/features/chat/graph.py:chat_graph"
+		"chat": "./langgraph_studio/chat_graph.py:chat_graph"
 	},
 	"env": ".env"
 }

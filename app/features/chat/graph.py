@@ -1,6 +1,7 @@
 """LangGraph workflow for chat conversations"""
 
 from typing import Literal, Dict, Any
+from langfuse import Langfuse
 from langgraph.graph import StateGraph, END, START
 from app.features.chat.state import ChatState
 from app.features.prompts.chat.prompt_utils import ChatPromptHelper
@@ -11,11 +12,9 @@ from app.features.chat.nodes import (
     summarize_conversation,
     correct_response
 )
-from langfuse.langchain import CallbackHandler as LangfuseCallbackHandler
-lf_handler = LangfuseCallbackHandler()
 
 
-def get_prompt_helper(state: ChatState) -> ChatPromptHelper:
+def get_prompt_helper(state: ChatState, langfuse_client: Langfuse) -> ChatPromptHelper:
     """
     Helper function to recreate ChatPromptHelper from persisted state fields.
     
@@ -24,6 +23,7 @@ def get_prompt_helper(state: ChatState) -> ChatPromptHelper:
     
     Args:
         state: Current chat state with persisted language parameters
+        langfuse_client: Langfuse client for loading prompts
         
     Returns:
         Recreated ChatPromptHelper instance
@@ -32,6 +32,7 @@ def get_prompt_helper(state: ChatState) -> ChatPromptHelper:
         student_level=state["student_level"],
         foreign_language=state["foreign_language"],
         native_language=state["native_language"],
+        langfuse_client=langfuse_client,
     )
 
 
@@ -199,8 +200,4 @@ def create_chat_graph():
     return workflow
 
 
-# Create the workflow (uncompiled, to be compiled with checkpointer in runtime)
-chat_workflow = create_chat_graph()
 
-# Create compiled version with callbacks for LangGraph Studio (langgraph dev)
-chat_graph = chat_workflow.compile().with_config({"callbacks": [lf_handler], 'run_name': 'k0rli-dev-chat'})

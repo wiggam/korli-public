@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Optional, Literal, Dict
 from datetime import datetime, timezone
 import uuid
+import aiohttp
 from .openai_audio import generate_speech
 from .supabase_upload import upload_audio_to_supabase
 
@@ -10,6 +11,8 @@ Storage = Literal["supabase", "memory", "none"]
 
 async def generate_audio(
     *,
+    openai_session: aiohttp.ClientSession,
+    supabase_session: aiohttp.ClientSession,
     text: str,
     voice: str = "alloy",
     model: str = "gpt-4o-mini-tts",
@@ -24,6 +27,8 @@ async def generate_audio(
     Generate audio from text with optional storage.
     
     Parameters:
+      openai_session: aiohttp session for OpenAI API (from app.state)
+      supabase_session: aiohttp session for Supabase (from app.state)
       text: The text to convert to speech
       voice: Voice to use (alloy, echo, fable, onyx, nova, shimmer, coral, etc.)
       model: TTS model (gpt-4o-mini-tts, tts-1, tts-1-hd)
@@ -43,6 +48,7 @@ async def generate_audio(
       }
     """
     audio_bytes = await generate_speech(
+        openai_session,
         text=text, 
         voice=voice, 
         model=model, 
@@ -61,7 +67,7 @@ async def generate_audio(
         else:
             filename = f"{filename_prefix}_{ts}_{unique_id}.mp3"
             
-        url = await upload_audio_to_supabase(audio_bytes, filename, upsert=upsert)
+        url = await upload_audio_to_supabase(supabase_session, audio_bytes, filename, upsert=upsert)
         return {"url": url, "b64": None, "bytes_len": len(audio_bytes)}
 
     if storage == "memory":

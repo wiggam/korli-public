@@ -68,6 +68,14 @@ def get_graph(request: Request):
         raise HTTPException(status_code=503, detail="Graph not initialized")
     return graph
 
+def get_app_resources(request: Request):
+    """Fetch all app resources (sessions, langfuse client) from app.state."""
+    return {
+        "langfuse_client": getattr(request.app.state, "langfuse_client", None),
+        "openai_session": getattr(request.app.state, "openai_session", None),
+        "supabase_session": getattr(request.app.state, "supabase_session", None),
+    }
+
 
 def validate_init(body: ChatInput = Body(...)) -> ChatInput:
     """
@@ -144,6 +152,7 @@ def _build_state_from_fields(
 
 @router.post("/chat/text", status_code=status.HTTP_200_OK)
 async def chat_text(
+    request: Request,
     body: ChatInput = Depends(validate_init),
     graph = Depends(get_graph),
 ):
@@ -156,7 +165,15 @@ async def chat_text(
         tutor_gender=body.tutor_gender,
         student_gender=body.student_gender,
     )
-    config = {"configurable": {"thread_id": thread_id}}
+    
+    # Get app resources and pass through config
+    app_resources = get_app_resources(request)
+    config = {
+        "configurable": {
+            "thread_id": thread_id,
+            **app_resources
+        }
+    }
 
     # Streaming
     if body.stream:
@@ -190,6 +207,7 @@ async def chat_text(
 
 @router.post("/chat/voice", status_code=status.HTTP_200_OK)
 async def chat_voice(
+    request: Request,
     audio_file: Optional[UploadFile] = File(
         None, description="Audio file (webm/mp3/wav); typically 5–30s; omit on first turn to initialize"
     ),
@@ -249,7 +267,15 @@ async def chat_voice(
             student_gender=metadata.student_gender,
         )
         print(f"state: {state}")
-        config = {"configurable": {"thread_id": thread_id}}
+        
+        # Get app resources and pass through config
+        app_resources = get_app_resources(request)
+        config = {
+            "configurable": {
+                "thread_id": thread_id,
+                **app_resources
+            }
+        }
 
         result = await graph.ainvoke(state, config=config)
         return {"thread_id": thread_id, "result": result}
@@ -278,7 +304,10 @@ async def chat_voice(
         except Exception:
             lang_code = None
     print(f"lang_code: {lang_code}")
-    transcript = (await transcribe_audio(raw, lang_code=lang_code)).strip()
+    
+    # Get openai session for transcription
+    openai_session = request.app.state.openai_session
+    transcript = (await transcribe_audio(openai_session, raw, lang_code=lang_code)).strip()
     if not transcript:
         raise HTTPException(status_code=400, detail="Could not transcribe any speech from the audio")
 
@@ -291,7 +320,15 @@ async def chat_voice(
         tutor_gender=metadata.tutor_gender,
         student_gender=metadata.student_gender,
     )
-    config = {"configurable": {"thread_id": thread_id}}
+    
+    # Get app resources and pass through config
+    app_resources = get_app_resources(request)
+    config = {
+        "configurable": {
+            "thread_id": thread_id,
+            **app_resources
+        }
+    }
 
     # ---- Stream or return full result ----
     if metadata.stream:
