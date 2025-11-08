@@ -149,6 +149,9 @@ cython_debug/
 .langgraph_cache/
 .langgraph_api/
 TODO
-app/features/prompts/
+app/features/prompts/chat/chat_system/
+app/features/prompts/chat/initial_question/
+app/features/prompts/chat/response_correction/
+app/features/prompts/chat/summary/
 scripts/
 
