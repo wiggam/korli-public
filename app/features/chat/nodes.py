@@ -225,20 +225,25 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
     # Get thread_id from config for organizing audio files
     thread_id = config.get("configurable", {}).get("thread_id")
 
-    # Generate audio, if necessary
+    # Generate audio for either correction or original message
     audio_url = None
     if response.corrected:
-        audio_result = await generate_audio(
-            openai_session=openai_session,
-            supabase_session=supabase_session,
-            text=response.corrected_foreign_language,
-            voice=GENDER_TO_VOICE.get(state.get("tutor_gender", "female"), "shimmer"),
-            filename_prefix="chat",
-            thread_id=thread_id,
-            storage="supabase",
-            instructions=USER_CORRECTION_AUDIO_INSTRUCTIONS
-        )
-        audio_url = audio_result["url"]
+        text_for_audio = response.corrected_foreign_language
+    else:
+        text_for_audio = message.content
+    
+    # Generate audio
+    audio_result = await generate_audio(
+        openai_session=openai_session,
+        supabase_session=supabase_session,
+        text=text_for_audio,
+        voice=GENDER_TO_VOICE.get(state.get("tutor_gender", "female"), "shimmer"),
+        filename_prefix="chat",
+        thread_id=thread_id,
+        storage="supabase",
+        instructions=USER_CORRECTION_AUDIO_INSTRUCTIONS
+    )
+    audio_url = audio_result["url"]
     
     correction_record: CorrectionRecord = {
         "corrected_message": response.corrected_foreign_language if response.corrected else "",

@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 import uuid, json
 
-from app.interfaces.streaming_presenter import consolidated_stream
+from app.interfaces import consolidated_stream, non_streaming_presenter
 from app.services.audio.openai_audio import transcribe_audio
 from app.routes.config import _MAX_AUDIO_BYTES
 from app.services.language_validation import get_language_code
@@ -69,9 +69,10 @@ def get_graph(request: Request):
     return graph
 
 def get_app_resources(request: Request):
-    """Fetch all app resources (sessions, langfuse client) from app.state."""
+    """Fetch all app resources (sessions, langfuse client, langfuse handler) from app.state."""
     return {
         "langfuse_client": getattr(request.app.state, "langfuse_client", None),
+        "langfuse_handler": getattr(request.app.state, "langfuse_handler", None),
         "openai_session": getattr(request.app.state, "openai_session", None),
         "supabase_session": getattr(request.app.state, "supabase_session", None),
     }
@@ -168,12 +169,19 @@ async def chat_text(
     
     # Get app resources and pass through config
     app_resources = get_app_resources(request)
+    
+    # Extract langfuse_handler for callbacks, keep others in configurable
+    langfuse_handler = app_resources.pop("langfuse_handler", None)
     config = {
         "configurable": {
             "thread_id": thread_id,
             **app_resources
         }
     }
+    
+    # Add callbacks if langfuse_handler is available
+    if langfuse_handler:
+        config["callbacks"] = [langfuse_handler]
 
     # Streaming
     if body.stream:
@@ -196,7 +204,7 @@ async def chat_text(
     # Non-streaming
     try:
         result = await graph.ainvoke(state, config=config)
-        return {"thread_id": thread_id, "result": result}
+        return non_streaming_presenter(result, thread_id)
     except Exception as e:
         import traceback
         print(f"Graph invoke error: {type(e).__name__}: {e}")
@@ -239,7 +247,6 @@ async def chat_voice(
         tutor_gender=tutor_gender,
         student_gender=student_gender,
     )
-    print(f"metadata: {metadata}")
     thread_id = metadata.thread_id or _new_thread_id()
     has_audio = audio_file is not None
 
@@ -270,15 +277,41 @@ async def chat_voice(
         
         # Get app resources and pass through config
         app_resources = get_app_resources(request)
+        
+        # Extract langfuse_handler for callbacks, keep others in configurable
+        langfuse_handler = app_resources.pop("langfuse_handler", None)
         config = {
             "configurable": {
                 "thread_id": thread_id,
                 **app_resources
             }
         }
+        
+        # Add callbacks if langfuse_handler is available
+        if langfuse_handler:
+            config["callbacks"] = [langfuse_handler]
+
+        # Check if streaming is enabled for first turn
+        if metadata.stream:
+            async def event_generator():
+                yield f": thread_id {thread_id}\n\n"
+                async with consolidated_stream(graph, state, config) as events:
+                    async for chunk in events:
+                        yield chunk
+
+            return StreamingResponse(
+                event_generator(),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "Connection": "keep-alive",
+                    "X-Accel-Buffering": "no",
+                },
+            )
 
         result = await graph.ainvoke(state, config=config)
-        return {"thread_id": thread_id, "result": result}
+        return non_streaming_presenter(result, thread_id)
+
 
     # ---- Handle follow-up (requires audio) ----
     if metadata.thread_id and not has_audio:
@@ -323,12 +356,19 @@ async def chat_voice(
     
     # Get app resources and pass through config
     app_resources = get_app_resources(request)
+    
+    # Extract langfuse_handler for callbacks, keep others in configurable
+    langfuse_handler = app_resources.pop("langfuse_handler", None)
     config = {
         "configurable": {
             "thread_id": thread_id,
             **app_resources
         }
     }
+    
+    # Add callbacks if langfuse_handler is available
+    if langfuse_handler:
+        config["callbacks"] = [langfuse_handler]
 
     # ---- Stream or return full result ----
     if metadata.stream:
@@ -350,5 +390,5 @@ async def chat_voice(
         )
 
     result = await graph.ainvoke(state, config=config)
-    return {"thread_id": thread_id, "transcript": transcript, "result": result}
+    return non_streaming_presenter(result, thread_id)
 
