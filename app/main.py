@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 
 import aiohttp
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from langfuse import Langfuse
 from langfuse.langchain import CallbackHandler as LangfuseCallbackHandler
 
@@ -78,6 +79,25 @@ app = FastAPI(
     description="AI-powered language learning assistant",
     version="1.0.0",
     lifespan=lifespan,
+)
+
+# Configure CORS for local development
+# Allows frontend running on different port to make requests
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",  # React/Next.js default
+        "http://localhost:5173",  # Vite default
+        "http://localhost:4200",  # Angular default
+        "http://localhost:8080",  # Vue default
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:4200",
+        "http://127.0.0.1:8080",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],  # Allow all HTTP methods (GET, POST, etc.)
+    allow_headers=["*"],  # Allow all headers
 )
 
 # Mount routers
