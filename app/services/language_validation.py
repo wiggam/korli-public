@@ -59,8 +59,8 @@ LANGUAGE_MAP = {
         "topic": "What would you like to talk about today?",
     },
     "Filipino": {
-        "code": "tl",  # Filipino uses Tagalog code
-        "greeting": "Kumusta! Kamusta ka?",
+        "code": "tl",
+        "greeting": "Kumusta! Kumusta ka?",
         "topic": "Anong gusto mong pag-usapan ngayon?",
     },
     "Finnish": {
@@ -133,15 +133,10 @@ LANGUAGE_MAP = {
         "greeting": "Cześć! Jak się masz?",
         "topic": "O czym chciałbyś dziś porozmawiać?",
     },
-    "Portuguese (Portugal)": {
+    "Portuguese": {
         "code": "pt",
-        "greeting": "Olá! Como estás?",
-        "topic": "Sobre o que gostarias de falar hoje?",
-    },
-    "Portuguese (Brazil)": {
-        "code": "pt",
-        "greeting": "Oi! Tudo bem?",
-        "topic": "Sobre o que você gostaria de conversar hoje?",
+        "greeting": "Olá! Tudo bem?",
+        "topic": "Sobre o que você gostaria de falar hoje?",
     },
     "Romanian": {
         "code": "ro",
@@ -158,12 +153,7 @@ LANGUAGE_MAP = {
         "greeting": "Ahoj! Ako sa máš?",
         "topic": "O čom by si chcel dnes hovoriť?",
     },
-    "Spanish (Spain)": {
-        "code": "es",
-        "greeting": "¡Hola! ¿Cómo estás?",
-        "topic": "¿De qué te gustaría hablar hoy?",
-    },
-    "Spanish (Mexico)": {
+    "Spanish": {
         "code": "es",
         "greeting": "¡Hola! ¿Cómo estás?",
         "topic": "¿De qué te gustaría hablar hoy?",
@@ -287,11 +277,6 @@ LANGUAGE_MAP = {
         "code": "sw",
         "greeting": "Habari! Habari gani?",
         "topic": "Ungependa kuzungumza kuhusu nini leo?",
-    },
-    "Tagalog": {
-        "code": "tl",
-        "greeting": "Kumusta! Kumusta ka?",
-        "topic": "Anong gusto mong pag-usapan ngayon?",
     },
     "Tamil": {
         "code": "ta",
