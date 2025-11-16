@@ -26,6 +26,8 @@ def get_llm(model: Optional[str] = None, **kwargs) -> ChatOpenAI:
 
 def llm_response(**kwargs) -> ChatOpenAI:
     """Model for main conversational responses."""
+    # Enable streaming by default for conversational responses
+    kwargs.setdefault("streaming", True)
     return get_llm(_RESPONSE_MODEL, **kwargs)
 
 def llm_summary(**kwargs) -> ChatOpenAI:
