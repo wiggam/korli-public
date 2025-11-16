@@ -127,16 +127,32 @@ async def _whisper(session: aiohttp.ClientSession,
                    bytes_data: bytes,
                    lang_code: str | None = None,
                    prompt: str | None = None,
-                   model: str = STT_MODEL) -> str:
+                   model: str = STT_MODEL,
+                   content_type: str | None = None) -> str:
     """Calls Whisper-v3 API and returns plain text."""
     url = "https://api.openai.com/v1/audio/transcriptions"
     headers = {"Authorization": f"Bearer {OPENAI_API_KEY}"}
 
+    # Determine filename and content type based on input
+    if content_type and "webm" in content_type:
+        filename = "speech.webm"
+        ct = "audio/webm"
+    elif content_type and "wav" in content_type:
+        filename = "speech.wav"
+        ct = "audio/wav"
+    elif content_type and "ogg" in content_type:
+        filename = "speech.ogg"
+        ct = "audio/ogg"
+    else:
+        # Default to mp3
+        filename = "speech.mp3"
+        ct = "audio/mpeg"
+
     form = aiohttp.FormData()
     form.add_field("model", model)
     form.add_field("file", bytes_data,
-                   filename="speech.mp3",
-                   content_type="audio/mpeg")
+                   filename=filename,
+                   content_type=ct)
     if lang_code: form.add_field("language", lang_code)
     if prompt:    form.add_field("prompt", prompt)
 
@@ -153,7 +169,8 @@ async def transcribe_audio(
     audio: bytes,
     *,
     lang_code: str | None = None,
-    prompt: str | None = None
+    prompt: str | None = None,
+    content_type: str | None = None
 ) -> str:
     """
     Transcribe audio to text using OpenAI Whisper.
@@ -168,6 +185,8 @@ async def transcribe_audio(
         Language code hint (e.g., "ru", "en")
     prompt : str, optional
         Optional prompt to guide transcription
+    content_type : str, optional
+        Content type of the audio file (e.g., "audio/webm", "audio/wav")
         
     Returns
     -------
@@ -175,4 +194,4 @@ async def transcribe_audio(
         Transcribed text
     """
     async with openai_limits():
-        return await _whisper(session, audio, lang_code=lang_code, prompt=prompt)
+        return await _whisper(session, audio, lang_code=lang_code, prompt=prompt, content_type=content_type)

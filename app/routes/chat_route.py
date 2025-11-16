@@ -217,7 +217,7 @@ async def chat_text(
 async def chat_voice(
     request: Request,
     audio_file: Optional[UploadFile] = File(
-        None, description="Audio file (webm/mp3/wav); typically 5–30s; omit on first turn to initialize"
+        None, description="Audio file (webm/mp3/wav); omit on first turn to initialize"
     ),
     thread_id: Optional[str] = Form(None, description="Stable conversation thread ID"),
     stream: bool = Form(False, description="Whether to stream the response via SSE"),
@@ -340,7 +340,12 @@ async def chat_voice(
     
     # Get openai session for transcription
     openai_session = request.app.state.openai_session
-    transcript = (await transcribe_audio(openai_session, raw, lang_code=lang_code)).strip()
+    transcript = (await transcribe_audio(
+        openai_session, 
+        raw, 
+        lang_code=lang_code,
+        content_type=audio_file.content_type
+    )).strip()
     if not transcript:
         raise HTTPException(status_code=400, detail="Could not transcribe any speech from the audio")
 
