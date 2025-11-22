@@ -103,8 +103,19 @@ async def log_requests(request: Request, call_next: Callable) -> Response:
     start_time = time.time()
     
     # Extract request body for context fields (only for POST requests to chat endpoints)
+    # Note: We avoid reading body for streaming responses as it breaks the stream.
+    # Context fields will be logged from the route handler instead for streaming requests.
     context_fields = {}
-    if request.method == "POST" and "/api/chat" in str(request.url.path):
+    
+    # Only attempt to read body for non-streaming chat endpoints
+    # For streaming requests, the route handler will log context separately
+    if request.method == "POST" and "/api/chat/text" in str(request.url.path):
+        # Skip body reading for streaming requests - let route handler log context
+        # We can't determine if it's streaming without reading body, so we skip it entirely
+        # and rely on route-level logging
+        pass
+    elif request.method == "POST" and "/api/chat" in str(request.url.path):
+        # For other chat endpoints (non-streaming), try to read body
         try:
             body = await request.body()
             if body:
@@ -119,10 +130,18 @@ async def log_requests(request: Request, call_next: Callable) -> Response:
                     context_fields["student_level"] = body_data["student_level"]
             
             # Recreate request with body for downstream handlers
-            # Store original receive function if it exists
-            original_receive = getattr(request, "_receive", None)
+            # Use a wrapper that properly handles the receive function
+            original_receive = request._receive
+            body_sent = False
+            
             async def receive():
-                return {"type": "http.request", "body": body, "more_body": False}
+                nonlocal body_sent
+                if not body_sent:
+                    body_sent = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                # For subsequent calls (like disconnect messages), use original receive
+                return await original_receive()
+            
             request._receive = receive
         except (json.JSONDecodeError, Exception) as e:
             # If body parsing fails, continue without context fields
