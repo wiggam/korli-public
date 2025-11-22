@@ -11,6 +11,7 @@ from app.features.chat.models import LLMTurn, LLMSummary, LLMResponseCorrection
 from app.services.language_validation import get_language_greeting, get_language_topic, get_greeting_audio_url
 from app.services.audio import generate_audio
 from app.services.concurrency import openai_limits
+from app.services.logging_config import get_logger
 
 def generate_initial_question(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
     """
@@ -21,6 +22,19 @@ def generate_initial_question(state: ChatState, config: RunnableConfig) -> Dict[
     the student's target (foreign) and native languages.
     Includes pre-generated audio URL based on student level and tutor gender.
     """
+    logger = get_logger(__name__)
+    thread_id = config.get("configurable", {}).get("thread_id")
+    
+    logger.info(
+        "Generating initial question",
+        extra={
+            "thread_id": thread_id,
+            "foreign_language": state["foreign_language"],
+            "native_language": state["native_language"],
+            "student_level": state["student_level"],
+        }
+    )
+    
     # Get langfuse client from config (passed through from app.state)
     langfuse_client = config.get("configurable", {}).get("langfuse_client")
     
@@ -57,6 +71,11 @@ def generate_initial_question(state: ChatState, config: RunnableConfig) -> Dict[
         }
     )
     
+    logger.info(
+        "Initial question generated successfully",
+        extra={"thread_id": thread_id}
+    )
+    
     return {"messages": [ai_message]}
 
 async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
@@ -65,6 +84,21 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
     
     Stores foreign language in message content, translation in metadata.
     """
+    logger = get_logger(__name__)
+    thread_id = config.get("configurable", {}).get("thread_id")
+    
+    logger.info(
+        "Calling LLM model for response",
+        extra={
+            "thread_id": thread_id,
+            "foreign_language": state["foreign_language"],
+            "native_language": state["native_language"],
+            "student_level": state["student_level"],
+            "message_count": len(state["messages"]),
+            "has_summary": bool(state.get("summary")),
+        }
+    )
+    
     # Get resources from config (passed through from app.state)
     langfuse_client = config.get("configurable", {}).get("langfuse_client")
     openai_session = config.get("configurable", {}).get("openai_session")
@@ -98,6 +132,11 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
     async with openai_limits():
         response: LLMTurn = await structured_llm.ainvoke(messages)
 
+    logger.debug(
+        "LLM response received, generating audio",
+        extra={"thread_id": thread_id}
+    )
+
     # Get thread_id from config for organizing audio files
     thread_id = config.get("configurable", {}).get("thread_id")
 
@@ -122,6 +161,11 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
         }
     )
     
+    logger.info(
+        "Model response generated successfully",
+        extra={"thread_id": thread_id}
+    )
+    
     return {"messages": [ai_message]}
 
 def should_summarize(state: ChatState) -> bool:
@@ -131,7 +175,21 @@ def should_summarize(state: ChatState) -> bool:
     Returns:
         True if message count exceeds threshold, False otherwise
     """
-    return len(state["messages"]) > MESSAGES_BEFORE_SUMMARY
+    logger = get_logger(__name__)
+    message_count = len(state["messages"])
+    should = message_count > MESSAGES_BEFORE_SUMMARY
+    
+    if should:
+        logger.info(
+            "Summarization triggered",
+            extra={
+                "message_count": message_count,
+                "threshold": MESSAGES_BEFORE_SUMMARY,
+                "foreign_language": state.get("foreign_language"),
+            }
+        )
+    
+    return should
 
 async def summarize_conversation(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
     """
@@ -142,6 +200,22 @@ async def summarize_conversation(state: ChatState, config: RunnableConfig) -> Di
     2. Summarize the older messages in the foreign language
     3. Store summary separately, remove old messages
     """
+    logger = get_logger(__name__)
+    thread_id = config.get("configurable", {}).get("thread_id")
+    
+    logger.info(
+        "Starting conversation summarization",
+        extra={
+            "thread_id": thread_id,
+            "foreign_language": state["foreign_language"],
+            "native_language": state["native_language"],
+            "student_level": state["student_level"],
+            "total_messages": len(state["messages"]),
+            "messages_to_summarize": len(state["messages"]) - MESSAGES_TO_KEEP,
+            "messages_to_keep": MESSAGES_TO_KEEP,
+        }
+    )
+    
     # Get langfuse client from config
     langfuse_client = config.get("configurable", {}).get("langfuse_client")
     
@@ -182,6 +256,14 @@ async def summarize_conversation(state: ChatState, config: RunnableConfig) -> Di
     # Delete the old messages that were summarized
     delete_messages: List[RemoveMessage] = [RemoveMessage(id=m.id) for m in messages_to_summarize]
     
+    logger.info(
+        "Conversation summarization completed",
+        extra={
+            "thread_id": thread_id,
+            "summary_length": len(response.summary),
+        }
+    )
+    
     return {
         "summary": response.summary,
         "messages": delete_messages
@@ -194,6 +276,19 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
     Analyzes the last user message and provides corrections if needed.
     Stores correction information in the corrections dict keyed by message ID.
     """
+    logger = get_logger(__name__)
+    thread_id = config.get("configurable", {}).get("thread_id")
+    
+    logger.info(
+        "Starting response correction",
+        extra={
+            "thread_id": thread_id,
+            "foreign_language": state["foreign_language"],
+            "native_language": state["native_language"],
+            "student_level": state["student_level"],
+        }
+    )
+    
     # Get resources from config
     langfuse_client = config.get("configurable", {}).get("langfuse_client")
     openai_session = config.get("configurable", {}).get("openai_session")
@@ -222,8 +317,13 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
     async with openai_limits():
         response: LLMResponseCorrection = await structured_llm.ainvoke(messages)
 
-    # Get thread_id from config for organizing audio files
-    thread_id = config.get("configurable", {}).get("thread_id")
+    logger.info(
+        "Response correction completed",
+        extra={
+            "thread_id": thread_id,
+            "corrected": response.corrected,
+        }
+    )
 
     # Generate audio for either correction or original message
     audio_url = None
@@ -231,6 +331,14 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
         text_for_audio = response.corrected_foreign_language
     else:
         text_for_audio = message.content
+    
+    logger.debug(
+        "Generating audio for correction",
+        extra={
+            "thread_id": thread_id,
+            "corrected": response.corrected,
+        }
+    )
     
     # Generate audio
     audio_result = await generate_audio(
@@ -251,6 +359,15 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
         "corrected": response.corrected,
         "audio_url": audio_url
     }
+
+    logger.debug(
+        "Correction record created",
+        extra={
+            "thread_id": thread_id,
+            "message_id": message.id,
+            "corrected": response.corrected,
+        }
+    )
 
     return {"corrections": {message.id: correction_record}}
     

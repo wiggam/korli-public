@@ -12,6 +12,7 @@ from app.features.chat.nodes import (
     summarize_conversation,
     correct_response
 )
+from app.services.logging_config import get_logger
 
 
 def get_prompt_helper(state: ChatState, langfuse_client: Langfuse) -> ChatPromptHelper:
@@ -54,11 +55,7 @@ def initialize_state(state: ChatState) -> Dict[str, Any]:
     Returns:
         Updated state with only serializable fields
     """
-    # Debug: Log state contents
-    print(f"[initialize_state] State keys: {state.keys()}")
-    print(f"[initialize_state] student_level: {state.get('student_level')}")
-    print(f"[initialize_state] foreign_language: {state.get('foreign_language')}")
-    print(f"[initialize_state] native_language: {state.get('native_language')}")
+    logger = get_logger(__name__)
     
     # Get initialization parameters from state (loaded from checkpoint on subsequent requests)
     student_level = state.get("student_level")
@@ -66,8 +63,27 @@ def initialize_state(state: ChatState) -> Dict[str, Any]:
     native_language = state.get("native_language")
     tutor_gender = state.get("tutor_gender")
     
+    logger.debug(
+        "Initializing state",
+        extra={
+            "student_level": student_level,
+            "foreign_language": foreign_language,
+            "native_language": native_language,
+            "tutor_gender": tutor_gender,
+            "has_messages": len(state.get("messages", [])) > 0,
+        }
+    )
+    
     # Validate required fields
     if not all([student_level, foreign_language, native_language]):
+        logger.error(
+            "Missing required initialization parameters",
+            extra={
+                "student_level": student_level,
+                "foreign_language": foreign_language,
+                "native_language": native_language,
+            }
+        )
         raise ValueError(
             f"Missing required initialization parameters. "
             f"student_level={student_level}, "
@@ -95,12 +111,20 @@ def route_after_init(state: ChatState) -> Literal["generate_initial_question", "
         - "generate_initial_question" if new conversation (no messages)
         - "continue_conversation" if ongoing conversation (has messages)
     """
+    logger = get_logger(__name__)
     has_messages = len(state.get("messages", [])) > 0
     
-    if has_messages:
-        return "continue_conversation"
+    route = "continue_conversation" if has_messages else "generate_initial_question"
+    logger.debug(
+        "Routing after initialization",
+        extra={
+            "route": route,
+            "has_messages": has_messages,
+            "foreign_language": state.get("foreign_language"),
+        }
+    )
     
-    return "generate_initial_question"
+    return route
 
 def fanout_after_init(state: ChatState) -> Dict[str, Any]:
     # No state changes; existence of edges below triggers both branches
@@ -142,7 +166,8 @@ def create_chat_graph():
         
         # Streaming (async)
         async for event in chat_graph.astream(input_state):
-            print(event)
+            # Events are handled by streaming presenter
+            pass
     
     Returns:
         Compiled StateGraph ready for async invocation

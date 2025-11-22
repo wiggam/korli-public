@@ -8,6 +8,7 @@ from typing import AsyncIterator
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langfuse.langchain import CallbackHandler as LangfuseCallbackHandler
 from app.features.chat.graph import create_chat_graph
+from app.services.logging_config import get_logger
 
 
 @asynccontextmanager
@@ -32,25 +33,44 @@ async def graph_runtime(database_url: str | None = None, langfuse_handler: Langf
       - Langfuse callback handler is passed from app startup (app.state)
       - Compiles workflow with checkpointer and configures callbacks
     """
+    logger = get_logger(__name__)
+    
     dsn = database_url or os.getenv("DATABASE_URL")
     if not dsn:
+        logger.error("DATABASE_URL environment variable is not set")
         raise RuntimeError("DATABASE_URL environment variable is not set.")
 
+    logger.info("Initializing graph runtime with database checkpointer")
+    
     saver_cm = AsyncPostgresSaver.from_conn_string(dsn)
     checkpointer = await saver_cm.__aenter__()
     try:
+        logger.debug("Setting up database checkpointer tables")
         await checkpointer.setup()
+        logger.info("Database checkpointer setup complete")
         
         # Create the workflow (done at runtime, not import time)
+        logger.debug("Creating chat graph workflow")
         chat_workflow = create_chat_graph()
         
         # Compile workflow with checkpointer, then add callbacks via config
         config = {"run_name": "k0rli-api-chat"}
         if langfuse_handler:
             config["callbacks"] = [langfuse_handler]
+            logger.debug("Langfuse callbacks configured")
         
         embedded_graph = chat_workflow.compile(checkpointer=checkpointer).with_config(config)
+        logger.info("Graph runtime initialized successfully")
         yield embedded_graph
+    except Exception as e:
+        logger.error(
+            "Graph runtime initialization failed",
+            extra={"error_type": type(e).__name__, "error_message": str(e)},
+            exc_info=True
+        )
+        raise
     finally:
         # Ensure connections are closed cleanly on shutdown
+        logger.debug("Closing database checkpointer connections")
         await saver_cm.__aexit__(None, None, None)
+        logger.info("Graph runtime cleanup complete")

@@ -7,6 +7,7 @@ initialize external service connections during FastAPI startup.
 
 import os
 from typing import Dict, List, Optional
+from app.services.logging_config import get_logger
 
 
 def validate_required_env_vars() -> Dict[str, str]:
@@ -63,27 +64,43 @@ def validate_optional_env_vars() -> Dict[str, Optional[str]]:
     return optional_vars
 
 
-def print_startup_info(env_values: Dict[str, str]) -> None:
+def log_startup_info(env_values: Dict[str, str]) -> None:
     """
-    Print startup information for debugging.
+    Log startup information using structured logging.
     
     Args:
         env_values: Validated environment variables
     """
-    print("\n" + "="*60)
-    print("🚀 Korli API Startup")
-    print("="*60)
-    print(f"Database: {env_values['DATABASE_URL'][:30]}...")
-    print(f"OpenAI API: {'✓ Configured' if env_values.get('OPENAI_API_KEY') else '✗ Missing'}")
-    print(f"Supabase: {'✓ Configured' if env_values.get('SUPABASE_URL') else '✗ Missing'}")
-    print(f"Strong Model: {env_values.get('STRONG_MODEL', 'Not set')}")
-    print(f"Fast Model: {env_values.get('FAST_MODEL', 'Not set')}")
+    logger = get_logger(__name__)
+    
+    logger.info("Korli API Startup - Validating configuration")
+    logger.info(
+        "Database connection configured",
+        extra={"database_url_preview": env_values['DATABASE_URL'][:30] + "..."}
+    )
+    logger.info(
+        "OpenAI API configuration",
+        extra={"configured": bool(env_values.get('OPENAI_API_KEY'))}
+    )
+    logger.info(
+        "Supabase configuration",
+        extra={"configured": bool(env_values.get('SUPABASE_URL'))}
+    )
+    logger.info(
+        "Model configuration",
+        extra={
+            "strong_model": env_values.get('STRONG_MODEL', 'Not set'),
+            "fast_model": env_values.get('FAST_MODEL', 'Not set')
+        }
+    )
     
     # Check for Langfuse
     langfuse_configured = all([
         os.getenv("LANGFUSE_PUBLIC_KEY"),
         os.getenv("LANGFUSE_SECRET_KEY")
     ])
-    print(f"Langfuse: {'✓ Configured' if langfuse_configured else '⚠ Not configured (optional)'}")
-    print("="*60 + "\n")
+    logger.info(
+        "Langfuse configuration",
+        extra={"configured": langfuse_configured}
+    )
 

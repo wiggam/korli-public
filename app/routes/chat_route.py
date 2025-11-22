@@ -21,8 +21,10 @@ from app.interfaces import consolidated_stream, non_streaming_presenter
 from app.services.audio.openai_audio import transcribe_audio
 from app.routes.config import _MAX_AUDIO_BYTES
 from app.services.language_validation import get_language_code
+from app.services.logging_config import get_logger
 
 router = APIRouter()
+logger = get_logger(__name__)
 
 # ---------- Models ----------
 
@@ -147,19 +149,36 @@ async def transcribe(
     
     Returns JSON with the transcribed text and detected language code.
     """
+    logger.info(
+        "Transcription request received",
+        extra={
+            "foreign_language": foreign_language,
+            "content_type": audio_file.content_type,
+        }
+    )
+    
     # Validate audio
     raw = await audio_file.read()
     await audio_file.close()
     if not raw:
+        logger.warning("Transcription request with empty audio file")
         raise HTTPException(status_code=400, detail="Uploaded audio_file is empty")
     if len(raw) > _MAX_AUDIO_BYTES:
+        logger.warning(
+            "Transcription request with file too large",
+            extra={"file_size": len(raw), "max_size": _MAX_AUDIO_BYTES}
+        )
         raise HTTPException(status_code=413, detail="Audio file too large")
     
     # Get language code for transcription
     lang_code = None
     try:
         lang_code = get_language_code(foreign_language.lower().capitalize())
-    except Exception:
+    except Exception as e:
+        logger.warning(
+            "Failed to get language code for transcription",
+            extra={"foreign_language": foreign_language, "error": str(e)}
+        )
         lang_code = None
     
     # Get openai session for transcription
@@ -173,13 +192,30 @@ async def transcribe(
         )).strip()
         
         if not transcript:
+            logger.warning("Transcription returned empty result")
             raise HTTPException(status_code=400, detail="Could not transcribe any speech from the audio")
+        
+        logger.info(
+            "Transcription completed successfully",
+            extra={
+                "foreign_language": foreign_language,
+                "language_code": lang_code,
+                "transcript_length": len(transcript),
+            }
+        )
         
         return {
             "text": transcript,
             "language_code": lang_code
         }
+    except HTTPException:
+        raise
     except Exception as e:
+        logger.error(
+            "Transcription failed",
+            extra={"foreign_language": foreign_language, "error": str(e)},
+            exc_info=True
+        )
         raise HTTPException(
             status_code=500,
             detail=f"Transcription failed: {str(e)}"
@@ -220,11 +256,37 @@ async def chat_text(
 
     # Streaming
     if body.stream:
+        logger.info(
+            "Processing streaming chat request",
+            extra={
+                "thread_id": thread_id,
+                "foreign_language": body.foreign_language,
+                "native_language": body.native_language,
+                "student_level": body.student_level,
+                "has_message": bool(body.message),
+            }
+        )
         async def event_generator() -> AsyncGenerator[str, None]:
             yield f": thread_id {thread_id}\n\n"
-            async with consolidated_stream(graph, state, config) as events:
-                async for chunk in events:
-                    yield chunk
+            try:
+                async with consolidated_stream(graph, state, config) as events:
+                    async for chunk in events:
+                        yield chunk
+                logger.info(
+                    "Streaming chat request completed successfully",
+                    extra={"thread_id": thread_id}
+                )
+            except Exception as e:
+                logger.error(
+                    "Streaming chat request failed",
+                    extra={
+                        "thread_id": thread_id,
+                        "error_type": type(e).__name__,
+                        "error_message": str(e),
+                    },
+                    exc_info=True
+                )
+                raise
 
         return StreamingResponse(
             event_generator(),
@@ -238,12 +300,32 @@ async def chat_text(
 
     # Non-streaming
     try:
+        logger.info(
+            "Processing non-streaming chat request",
+            extra={
+                "thread_id": thread_id,
+                "foreign_language": body.foreign_language,
+                "native_language": body.native_language,
+                "student_level": body.student_level,
+                "has_message": bool(body.message),
+            }
+        )
         result = await graph.ainvoke(state, config=config)
+        logger.info(
+            "Chat request completed successfully",
+            extra={"thread_id": thread_id}
+        )
         return non_streaming_presenter(result, thread_id)
     except Exception as e:
-        import traceback
-        print(f"Graph invoke error: {type(e).__name__}: {e}")
-        print(traceback.format_exc())
+        logger.error(
+            "Graph invoke error",
+            extra={
+                "thread_id": thread_id,
+                "error_type": type(e).__name__,
+                "error_message": str(e),
+            },
+            exc_info=True
+        )
         error_detail = f"Graph invoke failed: {type(e).__name__}: {str(e) or 'Unknown error'}"
         raise HTTPException(status_code=500, detail=error_detail) from e
 

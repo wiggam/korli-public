@@ -6,18 +6,22 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import os
+import time
+import json
 from contextlib import asynccontextmanager
+from typing import Callable
 
 import aiohttp
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from langfuse import Langfuse
 from langfuse.langchain import CallbackHandler as LangfuseCallbackHandler
 
 from app.routes.chat_route import router as chat_router
 from app.services.graph_runtime import graph_runtime
-from app.services.startup import validate_required_env_vars, print_startup_info
+from app.services.startup import validate_required_env_vars, log_startup_info
 from app.services.http_utils import create_tcp_connector
+from app.services.logging_config import setup_logging, get_logger
 
 
 @asynccontextmanager
@@ -26,6 +30,7 @@ async def lifespan(app: FastAPI):
     FastAPI lifespan (startup/shutdown) using an async context manager.
     
     Startup:
+    - Initialize logging
     - Validate environment variables
     - Initialize Langfuse client and callback handler
     - Create aiohttp sessions for OpenAI and Supabase
@@ -35,13 +40,20 @@ async def lifespan(app: FastAPI):
     - Close all aiohttp sessions
     - Close database connections
     """
+    logger = get_logger(__name__)
+    
+    # Initialize logging first
+    setup_logging()
+    logger.info("Starting Korli API application")
+    
     # Validate environment variables
     env_values = validate_required_env_vars()
-    print_startup_info(env_values)
+    log_startup_info(env_values)
     
     # Initialize Langfuse client and callback handler
     langfuse_client = Langfuse()
     langfuse_handler = LangfuseCallbackHandler()
+    logger.info("Langfuse client initialized")
     
     # Create aiohttp sessions for external services
     openai_connector = create_tcp_connector()
@@ -55,6 +67,7 @@ async def lifespan(app: FastAPI):
         connector=supabase_connector,
         timeout=aiohttp.ClientTimeout(total=30)
     )
+    logger.info("HTTP sessions created for OpenAI and Supabase")
     
     # Store resources in app.state for access by routes and services
     app.state.langfuse_client = langfuse_client
@@ -66,12 +79,13 @@ async def lifespan(app: FastAPI):
     db_uri = env_values["DATABASE_URL"]
     async with graph_runtime(db_uri, langfuse_handler) as graph:
         app.state.graph = graph
+        logger.info("Application startup complete")
         yield
         
     # Cleanup: close aiohttp sessions
     await openai_session.close()
     await supabase_session.close()
-    print("\n✓ Cleanup complete - all sessions closed\n")
+    logger.info("Cleanup complete - all sessions closed")
 
 
 app = FastAPI(
@@ -80,6 +94,62 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+# Request/Response logging middleware
+@app.middleware("http")
+async def log_requests(request: Request, call_next: Callable) -> Response:
+    """Log all incoming requests and responses with context."""
+    logger = get_logger(__name__)
+    start_time = time.time()
+    
+    # Extract request body for context fields (only for POST requests to chat endpoints)
+    context_fields = {}
+    if request.method == "POST" and "/api/chat" in str(request.url.path):
+        try:
+            body = await request.body()
+            if body:
+                body_data = json.loads(body)
+                if "thread_id" in body_data:
+                    context_fields["thread_id"] = body_data["thread_id"]
+                if "foreign_language" in body_data:
+                    context_fields["foreign_language"] = body_data["foreign_language"]
+                if "native_language" in body_data:
+                    context_fields["native_language"] = body_data["native_language"]
+                if "student_level" in body_data:
+                    context_fields["student_level"] = body_data["student_level"]
+            
+            # Recreate request with body for downstream handlers
+            # Store original receive function if it exists
+            original_receive = getattr(request, "_receive", None)
+            async def receive():
+                return {"type": "http.request", "body": body, "more_body": False}
+            request._receive = receive
+        except (json.JSONDecodeError, Exception) as e:
+            # If body parsing fails, continue without context fields
+            logger.debug(f"Could not parse request body for logging: {e}")
+            pass
+    
+    # Process request
+    response = await call_next(request)
+    
+    # Calculate duration
+    duration_ms = int((time.time() - start_time) * 1000)
+    
+    # Log request/response
+    log_record = {
+        "method": request.method,
+        "path": str(request.url.path),
+        "status_code": response.status_code,
+        "duration_ms": duration_ms,
+        **context_fields,
+    }
+    
+    logger.info(
+        f"{request.method} {request.url.path} - {response.status_code}",
+        extra=log_record
+    )
+    
+    return response
 
 # Configure CORS for local development
 # Allows frontend running on different port to make requests
