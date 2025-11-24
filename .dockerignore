@@ -1,0 +1,86 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Documentation
+*.md
+!README.md
+docs/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.hypothesis/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+# Keep example file for reference
+!env.example
+
+# Build artifacts
+dist/
+build/
+*.egg-info/
+.eggs/
+
+# Logs
+*.log
+logs/
+
+# Docker
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+
+# LangGraph Studio
+langgraph_studio/
+
+# Scripts (not needed in production)
+scripts/
+
+# Cursor reviews
+cursor-reviews/
+
+# TODO files
+TODO
+
+# Plan files
+*.plan.md
+
+
+# Project-specific
+*.db
+*.sqlite
+.langgraph_cache/
+.langgraph_api/
+TODO
+app/features/prompts/chat/chat_system/
+app/features/prompts/chat/initial_question/
+app/features/prompts/chat/response_correction/
+app/features/prompts/chat/summary/
+scripts/
+cursor-reviews/

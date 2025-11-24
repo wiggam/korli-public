@@ -1,0 +1,37 @@
+version: '3.8'
+
+# Docker Compose configuration for Korli API
+# Optimized for 1 worker per container (1GB RAM, 1 shared vCPU)
+# Run multiple instances behind a load balancer for high availability
+
+services:
+  korli-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: korli-api
+    ports:
+      - "${PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      # Override PORT if needed
+      - PORT=8000
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 20s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    # Resource limits optimized for 1GB RAM per container
+    # With 2 containers: 2GB total RAM, 1 shared vCPU, 300GB total bandwidth
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '0.5'  # Half of shared vCPU per container
+        reservations:
+          memory: 512M
+          cpus: '0.25'
+
