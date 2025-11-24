@@ -1,18 +1,15 @@
 # app/services/concurrency.py
 from __future__ import annotations
 import asyncio
+import os
 from contextlib import AsyncExitStack
-from collections import defaultdict
-from typing import Dict
 
 # ============================================================================
 # TUNABLES: Adjust these constants to control concurrency limits
 # ============================================================================
-# TODO: Move these to environment variables for runtime configuration
-# 
-OPENAI_LIMIT        = 25    # OpenAI API (LLM + TTS/STT)
-SUPABASE_LIMIT      = 10    # Supabase (uploads / list / remove)
-# ============================================================================
+OPENAI_LIMIT        = int(os.getenv("OPENAI_LIMIT", "50"))    # OpenAI API (LLM + TTS/STT)
+SUPABASE_LIMIT      = int(os.getenv("SUPABASE_LIMIT", "10"))  # Supabase (uploads / list / remove)
+
 
 # ---- global pools (process-scoped) ----
 OPENAI_SEM   = asyncio.Semaphore(OPENAI_LIMIT)
