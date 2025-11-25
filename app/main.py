@@ -170,11 +170,15 @@ async def log_requests(request: Request, call_next: Callable) -> Response:
     
     return response
 
-# Configure CORS for local development
-# Allows frontend running on different port to make requests
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
+# Configure CORS
+# Get allowed origins from environment variable or use defaults
+cors_origins_env = os.getenv("CORS_ORIGINS", "")
+if cors_origins_env:
+    # Split comma-separated list from environment variable
+    allowed_origins = [origin.strip() for origin in cors_origins_env.split(",")]
+else:
+    # Default origins for local development and production
+    allowed_origins = [
         "http://localhost:3000",  # React/Next.js default
         "http://localhost:5173",  # Vite default
         "http://localhost:4200",  # Angular default
@@ -183,7 +187,12 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://127.0.0.1:4200",
         "http://127.0.0.1:8080",
-    ],
+        "https://korli-fe.vercel.app",  # Production frontend
+    ]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],  # Allow all HTTP methods (GET, POST, etc.)
     allow_headers=["*"],  # Allow all headers
