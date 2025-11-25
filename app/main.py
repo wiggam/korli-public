@@ -193,7 +193,7 @@ else:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_origin_regex=r"https://.*\.voxor\.vercel\.app",
+    allow_origin_regex=r"^https://korli-[a-zA-Z0-9\-]+-voxor\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],  # Allow all HTTP methods (GET, POST, etc.)
     allow_headers=["*"],  # Allow all headers
