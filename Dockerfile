@@ -1,11 +1,6 @@
 # Multi-stage Dockerfile for Korli FastAPI application
-# Optimized for 1 worker per container (1GB RAM, 1 shared vCPU)
-# Designed to run multiple containers behind a load balancer
-
-# Stage 1: Base image with Python 3.13
 FROM python:3.13-slim AS base
 
-# Set environment variables for Python optimization
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -13,69 +8,46 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONHASHSEED=random \
     PYTHONOPTIMIZE=1
 
-# Install minimal system dependencies
-# libpq-dev and postgresql-client are required for psycopg (PostgreSQL adapter)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    curl \
-    libpq-dev \
-    postgresql-client \
-    && rm -rf /var/lib/apt/lists/*
+    gcc curl libpq-dev postgresql-client \
+ && rm -rf /var/lib/apt/lists/*
 
-# Stage 2: Build stage - install Python dependencies
 FROM base AS builder
-
 WORKDIR /build
-
-# Copy requirements and install dependencies
 COPY requirements.txt .
 RUN pip install --user --no-cache-dir -r requirements.txt
 
-# Stage 3: Production stage
 FROM base AS production
 
-# Create non-root user for security
-RUN useradd -m -u 1000 appuser && \
-    mkdir -p /app && \
-    chown -R appuser:appuser /app
+# Default PORT for DO App Platform is provided via env; fall back to 8080 locally
+ENV PORT=8080
 
-WORKDIR /app
-
-# Copy installed packages from builder
-COPY --from=builder /root/.local /home/appuser/.local
-
-# Copy application code
-COPY --chown=appuser:appuser . .
-
-# Set PATH to include user's local bin directory
-ENV PATH=/home/appuser/.local/bin:$PATH
-
-# Python memory optimization for 1GB container
-# These settings help manage memory more efficiently
+# Memory tuning (optional)
 ENV MALLOC_ARENA_MAX=2 \
     MALLOC_MMAP_THRESHOLD_=131072 \
     MALLOC_TRIM_THRESHOLD_=131072 \
     MALLOC_TOP_PAD_=131072 \
     MALLOC_MMAP_MAX_=65536
 
-# Switch to non-root user
+# Non-root user
+RUN useradd -m -u 1000 appuser && mkdir -p /app && chown -R appuser:appuser /app
+WORKDIR /app
+
+# Bring in site-packages from builder
+COPY --from=builder /root/.local /home/appuser/.local
+ENV PATH="/home/appuser/.local/bin:${PATH}"
+
+# App code
+COPY --chown=appuser:appuser . .
+
 USER appuser
 
-# Expose port (default 8000, configurable via PORT env var)
-EXPOSE 8000
+# (Expose is informational; App Platform still uses $PORT)
+EXPOSE 8080
 
-# Health check using the existing /health endpoint
-# More frequent checks for better container orchestration
+# Healthcheck must also use $PORT
 HEALTHCHECK --interval=20s --timeout=5s --start-period=30s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+  CMD sh -c "python - <<'PY'\nimport os,urllib.request,sys\np=os.getenv('PORT','8080')\nurl=f'http://127.0.0.1:{p}/health'\ntry:\n  urllib.request.urlopen(url, timeout=3)\nexcept Exception as e:\n  sys.exit(1)\nPY"
 
-# Run uvicorn as single process (no --workers flag)
-# Single process is optimal for async FastAPI - handles many concurrent requests
-# With 2 containers behind a load balancer, you get high availability + load distribution
-# 
-# Uvicorn settings optimized for 1GB RAM:
-# - --no-access-log: Reduces memory usage (logs handled by platform)
-# - --loop uvloop: Faster event loop (if available, falls back to asyncio)
-# - Single process: More efficient for async workloads than multiple workers
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--loop", "auto"]
-
+# Use sh -c so $PORT expands; bind uvicorn to it
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --no-access-log --loop auto"]

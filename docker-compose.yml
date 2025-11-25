@@ -11,15 +11,21 @@ services:
       dockerfile: Dockerfile
     container_name: korli-api
     ports:
-      - "${PORT:-8000}:8000"
+      - '${PORT:-8080}:8080'
     env_file:
       - .env
     environment:
       # Override PORT if needed
-      - PORT=8000
+      - PORT=8080
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')",
+        ]
       interval: 20s
       timeout: 5s
       start_period: 30s
@@ -30,8 +36,7 @@ services:
       resources:
         limits:
           memory: 1G
-          cpus: '0.5'  # Half of shared vCPU per container
+          cpus: '0.5' # Half of shared vCPU per container
         reservations:
           memory: 512M
           cpus: '0.25'
-
