@@ -188,6 +188,7 @@ else:
         "http://127.0.0.1:4200",
         "http://127.0.0.1:8080",
         "https://korli-fe.vercel.app",  # Production frontend
+        "https://korli-fe-dev.vercel.app", # Development frontend
     ]
 
 app.add_middleware(
