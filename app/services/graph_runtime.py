@@ -54,7 +54,7 @@ async def graph_runtime(database_url: str | None = None, langfuse_handler: Langf
         chat_workflow = create_chat_graph()
         
         # Compile workflow with checkpointer, then add callbacks via config
-        config = {"run_name": "k0rli-api-chat"}
+        config = {"run_name": f"KORLI-{os.getenv('ENVIRONMENT', 'LOCAL')}"}
         if langfuse_handler:
             config["callbacks"] = [langfuse_handler]
             logger.debug("Langfuse callbacks configured")
