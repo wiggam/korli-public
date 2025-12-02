@@ -345,7 +345,7 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
         openai_session=openai_session,
         supabase_session=supabase_session,
         text=text_for_audio,
-        voice=GENDER_TO_VOICE.get(state.get("tutor_gender", "female"), "shimmer"),
+        voice=GENDER_TO_VOICE.get(state.get("student_gender", "female"), "shimmer"),
         filename_prefix="chat",
         thread_id=thread_id,
         storage="supabase",
