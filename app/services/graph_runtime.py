@@ -15,7 +15,7 @@ from app.services.logging_config import get_logger
 async def graph_runtime(database_url: str | None = None, langfuse_handler: LangfuseCallbackHandler | None = None) -> AsyncIterator:
     """
     Async context manager that:
-      1) Opens an AsyncPostgresSaver from a connection string
+      1) Opens an AsyncPostgresSaver from a connection string with optimized settings
       2) Calls .setup() (idempotent) to ensure tables exist
       3) Attaches the checkpointer to the workflow and compiles with Langfuse callbacks
       4) Yields the ready-to-use embedded graph

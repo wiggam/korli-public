@@ -14,6 +14,7 @@ from typing import Callable
 import aiohttp
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from langfuse import Langfuse
 from langfuse.langchain import CallbackHandler as LangfuseCallbackHandler
 
@@ -211,5 +212,12 @@ async def root():
 
 @app.get("/health")
 async def health():
-    # optionally verify DB/graph here if you want a deeper healthcheck
-    return {"status": "healthy"}
+    """
+    Health check endpoint.
+    
+    Returns 200 if the application is running.
+    This endpoint can be used by load balancers and monitoring systems.
+    """
+    return {
+        "status": "healthy",
+    }
