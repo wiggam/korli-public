@@ -6,32 +6,30 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from langfuse.langchain import CallbackHandler as LangfuseCallbackHandler
 from app.features.chat.graph import create_chat_graph
 from app.services.logging_config import get_logger
 
 
 @asynccontextmanager
-async def graph_runtime(database_url: str | None = None, langfuse_handler: LangfuseCallbackHandler | None = None) -> AsyncIterator:
+async def graph_runtime(database_url: str | None = None) -> AsyncIterator:
     """
     Async context manager that:
       1) Opens an AsyncPostgresSaver from a connection string with optimized settings
       2) Calls .setup() (idempotent) to ensure tables exist
-      3) Attaches the checkpointer to the workflow and compiles with Langfuse callbacks
+      3) Attaches the checkpointer to the workflow and compiles
       4) Yields the ready-to-use embedded graph
       5) Cleans up the checkpointer on shutdown
 
     Args:
         database_url: PostgreSQL connection string
-        langfuse_handler: Langfuse callback handler (initialized at app startup)
 
     Usage:
-        async with graph_runtime(db_url, langfuse_handler) as graph:
+        async with graph_runtime(db_url) as graph:
             await graph.ainvoke(...)
 
     Notes:
-      - Langfuse callback handler is passed from app startup (app.state)
-      - Compiles workflow with checkpointer and configures callbacks
+      - Langfuse callbacks are added per-request in chat_route.py
+      - This avoids double-registration that can cause intermittent failures
     """
     logger = get_logger(__name__)
     
@@ -53,11 +51,10 @@ async def graph_runtime(database_url: str | None = None, langfuse_handler: Langf
         logger.debug("Creating chat graph workflow")
         chat_workflow = create_chat_graph()
         
-        # Compile workflow with checkpointer, then add callbacks via config
+        # Compile workflow with checkpointer
+        # NOTE: Don't add langfuse callbacks here - they're added per-request in chat_route.py
+        # to avoid double-registration issues that can cause intermittent failures
         config = {"run_name": f"KORLI-{os.getenv('ENVIRONMENT', 'LOCAL')}"}
-        if langfuse_handler:
-            config["callbacks"] = [langfuse_handler]
-            logger.debug("Langfuse callbacks configured")
         
         embedded_graph = chat_workflow.compile(checkpointer=checkpointer).with_config(config)
         logger.info("Graph runtime initialized successfully")

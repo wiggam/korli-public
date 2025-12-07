@@ -76,9 +76,10 @@ async def lifespan(app: FastAPI):
     app.state.openai_session = openai_session
     app.state.supabase_session = supabase_session
     
-    # Build embedded graph with checkpointer and callback handler
+    # Build embedded graph with checkpointer
+    # NOTE: Langfuse callbacks are added per-request in chat_route.py
     db_uri = env_values["DATABASE_URL"]
-    async with graph_runtime(db_uri, langfuse_handler) as graph:
+    async with graph_runtime(db_uri) as graph:
         app.state.graph = graph
         logger.info("Application startup complete")
         yield
