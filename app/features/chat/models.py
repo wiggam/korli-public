@@ -18,7 +18,7 @@ class LLMTurn(BaseModel):
     )
     reasoning: str = Field(
         ...,
-        description="The reasoning for the response in English"
+        description="Brief reasoning for the response in English (2-3 sentences max)"
     )
 
 class LLMSummary(BaseModel):
