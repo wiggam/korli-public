@@ -67,15 +67,34 @@ def generate_initial_question(state: ChatState, config: RunnableConfig) -> Dict[
     return {"messages": [ai_message]}
 
 
+def _filter_practice_messages(messages: List[BaseMessage]) -> List[BaseMessage]:
+    """
+    Filter messages to only include practice mode messages.
+    Messages without a mode are assumed to be practice messages (backwards compatibility).
+    """
+    practice_messages = []
+    for msg in messages:
+        msg_mode = getattr(msg, "additional_kwargs", {}).get("mode", "practice")
+        if msg_mode != "ask":
+            practice_messages.append(msg)
+    return practice_messages
+
+
 async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
     """
     Generate a response from the LLM during ongoing conversation.
 
     Audio generation is split into its own node.
     This node sets pending_ai_audio_* fields.
+    
+    Note: Only practice mode messages are sent to the LLM to keep the
+    conversation focused. Ask mode messages are filtered out.
     """
     logger = get_logger(__name__)
     thread_id = config.get("configurable", {}).get("thread_id")
+
+    # Filter to only practice messages for cleaner context
+    practice_messages = _filter_practice_messages(state["messages"])
 
     logger.info(
         "Calling LLM model for response",
@@ -84,8 +103,9 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
             "foreign_language": state["foreign_language"],
             "native_language": state["native_language"],
             "student_level": state["student_level"],
-            "message_count": len(state["messages"]),
-            "has_summary": bool(state.get("summary")),
+            "total_message_count": len(state["messages"]),
+            "practice_message_count": len(practice_messages),
+            "has_summary": bool(state.get("summary") or state.get("practice_summary")),
         },
     )
 
@@ -97,16 +117,18 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
         native_language=state["native_language"],
         langfuse_client=langfuse_client,
     )
-    summary: str = state.get("summary", "")
+    
+    # Use practice_summary if available, fall back to legacy summary
+    summary: str = state.get("practice_summary") or state.get("summary", "")
 
     if summary:
-        summary_message: str = prompt_helper.create_summary_message(summary, len(state["messages"]))
+        summary_message: str = prompt_helper.create_summary_message(summary, len(practice_messages))
         messages: List[BaseMessage] = [
             SystemMessage(content=prompt_helper.system_prompt),
             HumanMessage(content=summary_message),
-        ] + state["messages"]
+        ] + practice_messages
     else:
-        messages: List[BaseMessage] = [SystemMessage(content=prompt_helper.system_prompt)] + state["messages"]
+        messages: List[BaseMessage] = [SystemMessage(content=prompt_helper.system_prompt)] + practice_messages
 
     structured_llm = llm_response().with_structured_output(LLMTurn)
     async with openai_limits():
@@ -128,38 +150,101 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
 
 
 def should_summarize(state: ChatState) -> bool:
+    """
+    Determine if summarization is needed based on current mode.
+    Only counts messages of the current mode type.
+    """
     logger = get_logger(__name__)
-    message_count = len(state["messages"])
-    should = message_count > MESSAGES_BEFORE_SUMMARY
-
-    if should:
-        logger.info(
-            "Summarization triggered",
-            extra={
-                "message_count": message_count,
-                "threshold": MESSAGES_BEFORE_SUMMARY,
-                "foreign_language": state.get("foreign_language"),
-            },
+    current_mode = get_current_mode(state)
+    
+    if current_mode == "ask":
+        # Count only ask mode messages
+        ask_count = sum(
+            1 for m in state.get("messages", [])
+            if getattr(m, "additional_kwargs", {}).get("mode") == "ask"
         )
-    return should
+        should = ask_count > ASK_MESSAGES_BEFORE_SUMMARY
+        
+        if should:
+            logger.info(
+                "Ask mode summarization triggered",
+                extra={
+                    "ask_message_count": ask_count,
+                    "threshold": ASK_MESSAGES_BEFORE_SUMMARY,
+                    "foreign_language": state.get("foreign_language"),
+                },
+            )
+        return should
+    else:
+        # Count only practice mode messages (messages without mode or with mode="practice")
+        practice_count = sum(
+            1 for m in state.get("messages", [])
+            if getattr(m, "additional_kwargs", {}).get("mode", "practice") != "ask"
+        )
+        should = practice_count > PRACTICE_MESSAGES_BEFORE_SUMMARY
+        
+        if should:
+            logger.info(
+                "Practice mode summarization triggered",
+                extra={
+                    "practice_message_count": practice_count,
+                    "threshold": PRACTICE_MESSAGES_BEFORE_SUMMARY,
+                    "foreign_language": state.get("foreign_language"),
+                },
+            )
+        return should
 
 
 async def summarize_conversation(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
+    """
+    Summarize conversation messages based on current mode.
+    Practice and Ask modes have separate summaries and thresholds.
+    """
     logger = get_logger(__name__)
     thread_id = config.get("configurable", {}).get("thread_id")
+    current_mode = get_current_mode(state)
+    
+    # Determine mode-specific settings
+    if current_mode == "ask":
+        messages_to_keep = ASK_MESSAGES_TO_KEEP
+        summary_field = "ask_summary"
+        existing_summary = state.get("ask_summary", "")
+        # Filter to only ask mode messages
+        mode_messages = [
+            m for m in state.get("messages", [])
+            if getattr(m, "additional_kwargs", {}).get("mode") == "ask"
+        ]
+    else:
+        messages_to_keep = PRACTICE_MESSAGES_TO_KEEP
+        summary_field = "practice_summary"
+        existing_summary = state.get("practice_summary") or state.get("summary", "")
+        # Filter to only practice mode messages
+        mode_messages = [
+            m for m in state.get("messages", [])
+            if getattr(m, "additional_kwargs", {}).get("mode", "practice") != "ask"
+        ]
 
     logger.info(
         "Starting conversation summarization",
         extra={
             "thread_id": thread_id,
+            "mode": current_mode,
             "foreign_language": state["foreign_language"],
             "native_language": state["native_language"],
             "student_level": state["student_level"],
             "total_messages": len(state["messages"]),
-            "messages_to_summarize": len(state["messages"]) - MESSAGES_TO_KEEP,
-            "messages_to_keep": MESSAGES_TO_KEEP,
+            "mode_messages": len(mode_messages),
+            "messages_to_keep": messages_to_keep,
         },
     )
+    
+    # If not enough mode-specific messages, skip summarization
+    if len(mode_messages) <= messages_to_keep:
+        logger.info(
+            "Skipping summarization - not enough mode-specific messages",
+            extra={"thread_id": thread_id, "mode": current_mode, "mode_messages": len(mode_messages)},
+        )
+        return {}
 
     langfuse_client = config.get("configurable", {}).get("langfuse_client")
 
@@ -170,8 +255,9 @@ async def summarize_conversation(state: ChatState, config: RunnableConfig) -> Di
         langfuse_client=langfuse_client,
     )
 
-    messages_to_summarize = state["messages"][:-MESSAGES_TO_KEEP]
-    existing_summary: str = state.get("summary", "")
+    # Calculate which messages to summarize (oldest mode-specific messages)
+    messages_to_summarize_count = len(mode_messages) - messages_to_keep
+    messages_to_summarize = mode_messages[:messages_to_summarize_count]
 
     human_summary_prompt, system_summary_prompt = prompt_helper.create_summary_prompts(
         summary_length=len(messages_to_summarize),
@@ -188,14 +274,31 @@ async def summarize_conversation(state: ChatState, config: RunnableConfig) -> Di
     async with openai_limits():
         response: LLMSummary = await structured_llm.ainvoke(summary_messages)
 
+    # Delete the summarized messages from state
     delete_messages: List[RemoveMessage] = [RemoveMessage(id=m.id) for m in messages_to_summarize]
 
     logger.info(
         "Conversation summarization completed",
-        extra={"thread_id": thread_id, "summary_length": len(response.summary)},
+        extra={
+            "thread_id": thread_id,
+            "mode": current_mode,
+            "summary_field": summary_field,
+            "summary_length": len(response.summary),
+            "messages_deleted": len(delete_messages),
+        },
     )
 
-    return {"summary": response.summary, "messages": delete_messages}
+    # Return mode-specific summary and also update legacy summary for backwards compatibility
+    result = {
+        summary_field: response.summary,
+        "messages": delete_messages,
+    }
+    
+    # Also update legacy summary field for practice mode (backwards compatibility)
+    if current_mode == "practice":
+        result["summary"] = response.summary
+    
+    return result
 
 
 async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
