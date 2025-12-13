@@ -16,6 +16,7 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 import uuid, json
+import asyncio
 
 from app.interfaces import consolidated_stream, non_streaming_presenter
 from app.services.audio.openai_audio import transcribe_audio
@@ -268,25 +269,61 @@ async def chat_text(
         )
         async def event_generator() -> AsyncGenerator[str, None]:
             yield f": thread_id {thread_id}\n\n"
+
+            # Keepalive pings can help some mobile/proxy paths stay smooth
+            async def keepalive():
+                try:
+                    while True:
+                        await asyncio.sleep(15)
+                        yield ": ping\n\n"
+                except asyncio.CancelledError:
+                    return
+
+            keepalive_task: Optional[asyncio.Task] = None
+            keepalive_queue: asyncio.Queue[str] = asyncio.Queue()
+
+            async def keepalive_pump():
+                async for item in keepalive():
+                    await keepalive_queue.put(item)
+
             try:
+                keepalive_task = asyncio.create_task(keepalive_pump())
+
                 async with consolidated_stream(graph, state, config) as events:
-                    async for chunk in events:
-                        yield chunk
-                logger.info(
-                    "Streaming chat request completed successfully",
-                    extra={"thread_id": thread_id}
-                )
+                    while True:
+                        # race consolidated events vs keepalive
+                        get_event = asyncio.create_task(events.__anext__())
+                        get_ping = asyncio.create_task(keepalive_queue.get())
+
+                        done, pending = await asyncio.wait(
+                            {get_event, get_ping},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+
+                        for t in pending:
+                            t.cancel()
+
+                        for t in done:
+                            if t is get_ping:
+                                yield t.result()
+                            else:
+                                try:
+                                    yield t.result()
+                                except StopAsyncIteration:
+                                    return
+
+                logger.info("Streaming chat request completed successfully", extra={"thread_id": thread_id})
+
             except Exception as e:
                 logger.error(
                     "Streaming chat request failed",
-                    extra={
-                        "thread_id": thread_id,
-                        "error_type": type(e).__name__,
-                        "error_message": str(e),
-                    },
+                    extra={"thread_id": thread_id, "error_type": type(e).__name__, "error_message": str(e)},
                     exc_info=True
                 )
                 raise
+            finally:
+                if keepalive_task:
+                    keepalive_task.cancel()
 
         return StreamingResponse(
             event_generator(),

@@ -71,6 +71,7 @@ async def generate_ai_audio(state: ChatState, config: RunnableConfig) -> Dict[st
 
     # Clear pending fields so we never reuse stale values
     return {
+        "ai_audio_url": audio_url,
         "pending_ai_audio_text": "",
         "pending_ai_audio_voice": "",
         "pending_ai_audio_instructions": None,

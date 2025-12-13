@@ -1,54 +1,144 @@
 # app/interfaces/streaming_presenter.py
-import asyncio, json, uuid
+import asyncio
+import json
+import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Dict, Any, Optional
 
-# We only stream the foreign text now. Translation is not streamed.
 FIELD_FOREIGN = "foreign_language_message"
+
 
 def _emit_sse(event: str, payload: Dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
+
 async def _emit(queue: asyncio.Queue[str], event: str, payload: Dict[str, Any]):
     await queue.put(_emit_sse(event, payload))
 
+def _msg_content(msg: Any) -> Optional[str]:
+    if msg is None:
+        return None
+    if isinstance(msg, dict):
+        return msg.get("content")
+    return getattr(msg, "content", None)
+
+def _msg_additional_kwargs(msg: Any) -> Dict[str, Any]:
+    if msg is None:
+        return {}
+    if isinstance(msg, dict):
+        ak = msg.get("additional_kwargs") or {}
+        return ak if isinstance(ak, dict) else {}
+    ak = getattr(msg, "additional_kwargs", None) or {}
+    return ak if isinstance(ak, dict) else {}
+
+
 @asynccontextmanager
-async def consolidated_stream(graph, state: Dict[str, Any], config: Dict[str, Any]) -> AsyncIterator[AsyncIterator[str]]:
+async def consolidated_stream(
+    graph,
+    state: Dict[str, Any],
+    config: Dict[str, Any],
+) -> AsyncIterator[AsyncIterator[str]]:
     """
-    Curated SSE stream (v1.1):
-      - thread
-      - debug (stage markers)
-      - assistant_start / assistant_delta(channel=foreign) / assistant_end (single emission)
-      - correction (rolled-up correction object)
-      - initial_message (for initialize_state path)
-      - error, done
+    Streaming contract:
+
+    STREAMED (steady):
+      - assistant_start
+      - assistant_delta (foreign text only)
+
+    EMITTED ONCE AFTER COMPLETION:
+      - assistant_end (final text + translation + audio_url)
+      - correction (final corrected payload + audio_url)
+
+    NEVER STREAMED:
+      - correction deltas
+      - translations
+      - audio URLs
     """
+
     q: asyncio.Queue[str] = asyncio.Queue()
     assistant_id = str(uuid.uuid4())
 
-    # Streaming state for parsing structured-output JSON tokens (foreign only)
-    json_buf = ""                 # raw JSON token stream from the model
-    in_field: Optional[str] = None  # currently parsed field ("foreign" or None)
+    # ── steady streaming knobs ─────────────────────────────
+    STEADY_INTERVAL_MS = 80
+    MAX_CHARS_PER_TICK = 6
+    # ───────────────────────────────────────────────────────
 
-    # Accumulated text already sent to FE (foreign only)
     sent_foreign = ""
+    pending_foreign = ""
+    pending_lock = asyncio.Lock()
 
-    async def _push_delta_foreign(full_text: str):
-        nonlocal sent_foreign
-        # Only send what's new since last emit
-        if len(full_text) > len(sent_foreign):
-            delta = full_text[len(sent_foreign):]
-            sent_foreign = full_text
-            await _emit(q, "assistant_delta", {"id": assistant_id, "channel": "foreign", "text": delta})
+    assistant_started = False
+    assistant_end_sent = False
 
-    last_debug_stage: Optional[str] = None
-    assistant_end_sent = False  # ensure assistant_end is emitted once (at on_chain_end)
+    # final payload buffers
+    final_ai_text: Optional[str] = None
+    final_ai_translation: Optional[str] = None
+    final_ai_audio_url: Optional[str] = None
+    final_correction_payload: Optional[Dict[str, Any]] = None
+
+    async def _buffer_foreign(full_text: str):
+        nonlocal pending_foreign, sent_foreign
+        if len(full_text) <= len(sent_foreign):
+            return
+        async with pending_lock:
+            pending_foreign += full_text[len(sent_foreign):]
+
+    async def _flush_pending():
+        nonlocal sent_foreign, pending_foreign
+        async with pending_lock:
+            if not pending_foreign:
+                return
+            await _emit(
+                q,
+                "assistant_delta",
+                {
+                    "id": assistant_id,
+                    "channel": "foreign",
+                    "text": pending_foreign,
+                },
+            )
+            sent_foreign += pending_foreign
+            pending_foreign = ""
+
+    async def steady_flusher():
+        nonlocal sent_foreign, pending_foreign, assistant_end_sent
+        try:
+            while True:
+                async with pending_lock:
+                    done = assistant_end_sent and not pending_foreign
+                    chunk = pending_foreign[:MAX_CHARS_PER_TICK]
+                    if chunk:
+                        pending_foreign = pending_foreign[len(chunk):]
+                        sent_foreign += chunk
+                    else:
+                        chunk = ""
+
+                if chunk:
+                    await _emit(
+                        q,
+                        "assistant_delta",
+                        {
+                            "id": assistant_id,
+                            "channel": "foreign",
+                            "text": chunk,
+                        },
+                    )
+
+                if done:
+                    return
+
+                await asyncio.sleep(STEADY_INTERVAL_MS / 1000)
+        except asyncio.CancelledError:
+            return
 
     async def pump():
-        nonlocal last_debug_stage, json_buf, in_field, assistant_end_sent
+        nonlocal assistant_started, assistant_end_sent
+        nonlocal final_ai_text, final_ai_translation, final_ai_audio_url
+        nonlocal final_correction_payload
 
-        # Always start with thread id
+
         await _emit(q, "thread", {"thread_id": config["configurable"]["thread_id"]})
+        flusher_task = asyncio.create_task(steady_flusher())
 
         try:
             async for ev in graph.astream_events(state, config=config, version="v2"):
@@ -56,134 +146,77 @@ async def consolidated_stream(graph, state: Dict[str, Any], config: Dict[str, An
                 meta = ev.get("metadata") or {}
                 node = meta.get("langgraph_node")
 
-                # INITIAL GREETING PATH (generate_initial_question)
-                if name == "on_chain_end" and node == "generate_initial_question":
-                    out = ev["data"]["output"]
-                    try:
-                        ai = out["messages"][0]
-                        await _emit(q, "initial_message", {
-                            "content": ai.content,
-                            "translation": ai.additional_kwargs.get("translation"),
-                            "audio_url": ai.additional_kwargs.get("audio_url"),
-                        })
-                    except Exception:
-                        pass
-                    continue
-
-                # CALL_MODEL streaming lifecycle
+                # ── AI generation ─────────────────────────────
                 if node == "call_model":
-                    if name == "on_chat_model_start":
-                        await _emit(q, "assistant_start", {"id": assistant_id, "node": node})
-                        # We'll stream foreign deltas below.
+                    if name == "on_chain_start" and not assistant_started:
+                        assistant_started = True
+                        await _emit(
+                            q,
+                            "assistant_start",
+                            {"id": assistant_id, "node": "call_model"},
+                        )
 
-                    elif name == "on_chat_model_stream":
-                        # The model is streaming STRUCTURED OUTPUT as JSON chunks.
-                        # We only track the foreign field and emit deltas for it.
-                        chunk = ev["data"]["chunk"]
-                        text = getattr(chunk, "content", "") or ""
-                        if not text:
-                            continue
-
-                        # Append incoming chunk
-                        json_buf += text
-
-                        # Detect if we are entering the foreign field
-                        if in_field is None and f"\"{FIELD_FOREIGN}\":\"" in json_buf:
-                            in_field = "foreign"
-                            # Trim buffer up to the first quote after the key
-                            json_buf = json_buf.split(f"\"{FIELD_FOREIGN}\":\"", 1)[1]
-
-                        # If in foreign field, emit content until an unescaped closing quote
-                        if in_field == "foreign":
-                            i = 0
-                            out_str = []
-                            esc = False
-                            while i < len(json_buf):
-                                ch = json_buf[i]
-                                if esc:
-                                    # Minimal unescape handling for display
-                                    if ch == 'n':
-                                        out_str.append('\n')
-                                    elif ch == 'r':
-                                        out_str.append('\r')
-                                    elif ch == 't':
-                                        out_str.append('\t')
-                                    elif ch in ['"', '\\']:
-                                        out_str.append(ch)
-                                    else:
-                                        out_str.append(ch)
-                                    esc = False
-                                else:
-                                    if ch == '\\':
-                                        esc = True
-                                    elif ch == '"':
-                                        # Field finished; emit collected, switch out of field and keep remainder
-                                        await _push_delta_foreign(''.join(out_str))
-                                        json_buf = json_buf[i+1:]  # remainder after the closing quote
-                                        in_field = None
-                                        break
-                                    else:
-                                        out_str.append(ch)
-                                i += 1
-                            else:
-                                # No terminator yet; emit incremental
-                                if out_str:
-                                    await _push_delta_foreign(sent_foreign + ''.join(out_str))
-                                # Clear the consumed buffer
-                                json_buf = ""
-
-                    elif name == "on_chat_model_end":
-                        # Do NOT emit assistant_end here (we'll emit once at on_chain_end to include audio_url)
-                        pass
-
-                    elif name == "on_chain_end" and not assistant_end_sent:
-                        # The node returns the final AIMessage including audio_url + translation in additional_kwargs.
+                    if name == "on_chain_end":
                         out = ev["data"]["output"]
                         try:
                             ai = out["messages"][0]
-                            await _emit(q, "assistant_end", {
-                                "id": assistant_id,
-                                "ai_message": ai.content,  # final foreign text
-                                "translation": ai.additional_kwargs.get("translation"),  # included once at the end
-                                "audio_url": ai.additional_kwargs.get("audio_url"),
-                            })
-                            assistant_end_sent = True
+                            final_ai_text = ai.content
+                            final_ai_translation = ai.additional_kwargs.get("translation")
+                            await _buffer_foreign(final_ai_text)
                         except Exception:
                             pass
 
-                # CORRECTIONS lane (rolled up as a single event)
-                if name == "on_chain_end" and node == "correct_response":
-                    out = ev["data"]["output"]
+                # ── AI audio finished ─────────────────────────
+                if node == "generate_ai_audio" and name == "on_chain_end":
+                    out = (ev.get("data") or {}).get("output") or {}
+                    final_ai_audio_url = out.get("ai_audio_url") or out.get("audio_url") or final_ai_audio_url
 
-                    # Only proceed when it's the final dict shape from the node
-                    if not isinstance(out, dict) or "corrections" not in out:
-                        continue
 
-                    corr = out["corrections"] or {}
+
+                # ── correction audio finished ─────────────────
+                if node == "generate_correction_audio" and name == "on_chain_end":
+                    out = ev["data"]["output"] or {}
+                    corr = out.get("corrections") or {}
                     for target_id, payload in corr.items():
-                        corrected_message = ""
-                        translation = ""
-                        audio_url = None
-                        corrected = False
                         if isinstance(payload, dict):
-                            corrected_message = payload.get("corrected_message") or ""
-                            translation = payload.get("translation") or ""
-                            audio_url = payload.get("audio_url")
-                            corrected = bool(payload.get("corrected"))
+                            final_correction_payload = {
+                                "target_id": target_id,
+                                "corrected_message": payload.get("corrected_message") or "",
+                                "translation": payload.get("translation") or "",
+                                "audio_url": payload.get("audio_url"),
+                                "corrected": bool(payload.get("corrected")),
+                            }
 
-                        await _emit(q, "correction", {
-                            "target_id": target_id,
-                            "corrected_message": corrected_message,
-                            "translation": translation,
-                            "audio_url": audio_url,
-                            "corrected": corrected,
-                        })
+            # ── final flush & emit ─────────────────────────
+            await _flush_pending()
+
+            if final_ai_text is not None:
+                await _emit(
+                    q,
+                    "assistant_end",
+                    {
+                        "id": assistant_id,
+                        "ai_message": final_ai_text,
+                        "translation": final_ai_translation,
+                        "audio_url": final_ai_audio_url,
+                    },
+                )
+
+            if final_correction_payload:
+                await _emit(q, "correction", final_correction_payload)
 
             await _emit(q, "done", {"ok": True})
+
         except Exception as e:
-            await _emit(q, "error", {"type": type(e).__name__, "message": str(e) or "Unknown error"})
+            await _emit(
+                q,
+                "error",
+                {"type": type(e).__name__, "message": str(e) or "Unknown error"},
+            )
         finally:
-            await q.put("")  # sentinel to close
+            assistant_end_sent = True
+            flusher_task.cancel()
+            await q.put("")
 
     task = asyncio.create_task(pump())
 
