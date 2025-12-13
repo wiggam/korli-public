@@ -21,6 +21,20 @@ class LLMTurn(BaseModel):
         description="Brief reasoning for the response in English (2-3 sentences max)"
     )
 
+
+class LLMAskResponse(BaseModel):
+    """Response to an ask mode question - can be in any language."""
+    
+    response: str = Field(
+        ...,
+        description="Your helpful response to the student's question, in whatever language is most appropriate"
+    )
+    reasoning: str = Field(
+        ...,
+        description="Brief reasoning for your response (2-3 sentences max)"
+    )
+
+
 class LLMSummary(BaseModel):
     """Summary of the conversation for context management"""
     summary: str

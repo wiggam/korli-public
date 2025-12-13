@@ -12,7 +12,7 @@ from app.services.logging_config import get_logger
 
 async def generate_ai_audio(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
     """
-    Generate audio for the most recent AI message (from call_model).
+    Generate audio for the most recent AI message (from call_model or call_model_ask).
     Expects:
       - pending_ai_audio_text
       - pending_ai_audio_voice
@@ -29,32 +29,77 @@ async def generate_ai_audio(state: ChatState, config: RunnableConfig) -> Dict[st
     text = (state.get("pending_ai_audio_text") or "").strip()
     voice = (state.get("pending_ai_audio_voice") or "").strip()
     instructions = state.get("pending_ai_audio_instructions")
+    current_mode = state.get("current_mode", "practice")
 
-    if not text or not voice:
-        logger.warning(
-            "Skipping AI audio (missing pending text/voice)",
-            extra={"thread_id": thread_id, "has_text": bool(text), "has_voice": bool(voice)},
+    # Validate sessions are available
+    if not openai_session:
+        logger.error(
+            "Missing openai_session for AI audio generation",
+            extra={"thread_id": thread_id, "mode": current_mode},
         )
         return {
+            "ai_audio_url": None,
             "pending_ai_audio_text": "",
             "pending_ai_audio_voice": "",
             "pending_ai_audio_instructions": None,
         }
 
-    logger.info("Generating AI audio", extra={"thread_id": thread_id})
+    if not supabase_session:
+        logger.error(
+            "Missing supabase_session for AI audio generation",
+            extra={"thread_id": thread_id, "mode": current_mode},
+        )
+        return {
+            "ai_audio_url": None,
+            "pending_ai_audio_text": "",
+            "pending_ai_audio_voice": "",
+            "pending_ai_audio_instructions": None,
+        }
 
-    audio_result = await generate_audio(
-        openai_session=openai_session,
-        supabase_session=supabase_session,
-        text=text,
-        voice=voice,
-        filename_prefix="chat",
-        thread_id=thread_id,
-        storage="supabase",
-        instructions=instructions,
+    if not text or not voice:
+        logger.warning(
+            "Skipping AI audio (missing pending text/voice)",
+            extra={"thread_id": thread_id, "has_text": bool(text), "has_voice": bool(voice), "mode": current_mode},
+        )
+        return {
+            "ai_audio_url": None,
+            "pending_ai_audio_text": "",
+            "pending_ai_audio_voice": "",
+            "pending_ai_audio_instructions": None,
+        }
+
+    logger.info(
+        "Generating AI audio",
+        extra={"thread_id": thread_id, "mode": current_mode, "voice": voice, "text_length": len(text)},
     )
 
-    audio_url = audio_result.get("url")
+    try:
+        audio_result = await generate_audio(
+            openai_session=openai_session,
+            supabase_session=supabase_session,
+            text=text,
+            voice=voice,
+            filename_prefix="chat",
+            thread_id=thread_id,
+            storage="supabase",
+            instructions=instructions,
+        )
+        audio_url = audio_result.get("url")
+        logger.info(
+            "AI audio generated successfully",
+            extra={"thread_id": thread_id, "mode": current_mode, "has_url": bool(audio_url)},
+        )
+    except Exception as e:
+        logger.exception(
+            "Failed to generate AI audio",
+            extra={"thread_id": thread_id, "mode": current_mode, "error": str(e)},
+        )
+        return {
+            "ai_audio_url": None,
+            "pending_ai_audio_text": "",
+            "pending_ai_audio_voice": "",
+            "pending_ai_audio_instructions": None,
+        }
 
     # Attach to the *last* AIMessage (best effort)
     try:

@@ -2,6 +2,10 @@ from typing import TypedDict, Annotated, Optional, Any, Dict, Literal
 from langgraph.graph import MessagesState
 
 
+# Type alias for chat mode
+ChatMode = Literal["practice", "ask"]
+
+
 def preserve_existing(existing: Optional[Any], new: Optional[Any]) -> Optional[Any]:
     return new if new is not None else existing
 
@@ -29,11 +33,17 @@ class ChatState(MessagesState):
     tutor_gender: Annotated[Optional[Literal["male", "female"]], preserve_existing]
     student_gender: Annotated[Optional[Literal["male", "female"]], preserve_existing]
 
-    # Core state
-    summary: str
+    # Mode tracking
+    current_mode: Annotated[Optional[ChatMode], preserve_existing]
+    current_ask_block_id: Annotated[Optional[str], preserve_existing]
+
+    # Core state - separate summaries for practice and ask modes
+    summary: str  # Legacy/practice summary (kept for backwards compatibility)
+    practice_summary: str
+    ask_summary: str
     corrections: Annotated[Dict[str, CorrectionRecord], merge_dicts]
 
-    # Pending AI audio (set by call_model, consumed by generate_ai_audio)
+    # Pending AI audio (set by call_model/call_model_ask, consumed by generate_ai_audio)
     pending_ai_audio_text: str
     pending_ai_audio_voice: str
     pending_ai_audio_instructions: Optional[str]

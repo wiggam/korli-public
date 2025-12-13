@@ -9,12 +9,17 @@ from app.features.chat.state import ChatState, CorrectionRecord
 from app.features.chat.config import (
     MESSAGES_BEFORE_SUMMARY,
     MESSAGES_TO_KEEP,
+    PRACTICE_MESSAGES_BEFORE_SUMMARY,
+    PRACTICE_MESSAGES_TO_KEEP,
+    ASK_MESSAGES_BEFORE_SUMMARY,
+    ASK_MESSAGES_TO_KEEP,
     GENDER_TO_VOICE,
     AI_AUDIO_INSTRUCTIONS,
     USER_CORRECTION_AUDIO_INSTRUCTIONS,
+    ASK_MODE_AUDIO_INSTRUCTIONS,
 )
 from app.features.prompts.chat.prompt_utils import ChatPromptHelper
-from app.features.chat.models import LLMTurn, LLMSummary, LLMResponseCorrection
+from app.features.chat.models import LLMTurn, LLMSummary, LLMResponseCorrection, LLMAskResponse
 from app.services.language_validation import get_language_greeting, get_language_topic, get_greeting_audio_url
 from app.services.concurrency import openai_limits
 from app.services.logging_config import get_logger
@@ -222,8 +227,32 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
         langfuse_client=langfuse_client,
     )
 
-    message: BaseMessage = state["messages"][-1]
+    # Find the last HumanMessage (user's message to correct)
+    # We need to search backwards since call_model may have already added an AI message
+    message: Optional[BaseMessage] = None
+    for msg in reversed(state["messages"]):
+        if isinstance(msg, HumanMessage):
+            message = msg
+            break
+    
+    if message is None:
+        logger.warning(
+            "No user message found to correct",
+            extra={"thread_id": thread_id, "message_count": len(state["messages"])},
+        )
+        return {
+            "pending_correction_message_id": "",
+            "pending_correction_audio_text": "",
+            "pending_correction_audio_voice": "",
+            "pending_correction_audio_instructions": None,
+        }
+    
     message_id = message.id
+    
+    logger.debug(
+        "Correcting user message",
+        extra={"thread_id": thread_id, "message_id": message_id, "content_preview": message.content[:50] if message.content else ""},
+    )
 
     human_correction_prompt: str = prompt_helper.create_human_correction_prompt(message)
 
@@ -260,3 +289,238 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
         "pending_correction_audio_voice": voice,
         "pending_correction_audio_instructions": USER_CORRECTION_AUDIO_INSTRUCTIONS,
     }
+
+
+# ============================================================================
+# ASK MODE NODES
+# ============================================================================
+
+def _build_ask_mode_context(state: ChatState) -> str:
+    """
+    Build context string for ask mode including:
+    - Practice conversation history
+    - Practice summary if available
+    - Corrections information
+    """
+    context_parts = []
+    
+    # Add practice summary if available
+    practice_summary = state.get("practice_summary") or state.get("summary", "")
+    if practice_summary:
+        context_parts.append(f"## Conversation Summary\n{practice_summary}")
+    
+    # Add corrections context
+    corrections = state.get("corrections", {})
+    if corrections:
+        correction_lines = []
+        for msg_id, record in corrections.items():
+            if record.get("corrected"):
+                correction_lines.append(
+                    f"- Original was corrected to: {record.get('corrected_message', '')} "
+                    f"(Translation: {record.get('translation', '')})"
+                )
+        if correction_lines:
+            context_parts.append("## Recent Corrections\n" + "\n".join(correction_lines[-5:]))  # Last 5 corrections
+    
+    # Add recent practice messages (filter by mode)
+    practice_messages = []
+    for msg in state.get("messages", []):
+        msg_mode = getattr(msg, "additional_kwargs", {}).get("mode", "practice")
+        if msg_mode == "practice":
+            role = "Student" if isinstance(msg, HumanMessage) else "Tutor"
+            content = msg.content if hasattr(msg, "content") else str(msg)
+            practice_messages.append(f"{role}: {content}")
+    
+    if practice_messages:
+        # Keep last 10 practice messages for context
+        recent = practice_messages[-10:]
+        context_parts.append("## Recent Practice Conversation\n" + "\n".join(recent))
+    
+    return "\n\n".join(context_parts)
+
+
+def _build_ask_mode_system_prompt(state: ChatState) -> str:
+    """Build the system prompt for ask mode."""
+    foreign_language = state.get("foreign_language", "the target language")
+    native_language = state.get("native_language", "their native language")
+    student_level = state.get("student_level", "intermediate")
+    
+    return f"""You are a helpful language tutor assistant. The student is learning {foreign_language} at the {student_level} level.
+
+Your role is to answer the student's questions about the conversation, language learning, grammar, vocabulary, or anything related to their learning journey.
+
+Guidelines:
+- Answer in whatever language best helps the student understand (usually {native_language}, but you may use {foreign_language} for examples)
+- Be concise but thorough
+- Use examples from the conversation when relevant
+- If explaining grammar or vocabulary, provide clear explanations suitable for a {student_level} learner
+- Be encouraging and supportive
+
+You have access to the conversation context including recent messages and any corrections that were made."""
+
+
+async def call_model_ask(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
+    """
+    Generate a response for ask mode - answering meta questions about the conversation.
+    
+    Unlike practice mode:
+    - Can respond in any language
+    - Has access to full conversation context including corrections
+    - No structured foreign/native language format
+    """
+    logger = get_logger(__name__)
+    thread_id = config.get("configurable", {}).get("thread_id")
+    
+    logger.info(
+        "Calling LLM model for ask mode response",
+        extra={
+            "thread_id": thread_id,
+            "foreign_language": state.get("foreign_language"),
+            "native_language": state.get("native_language"),
+            "student_level": state.get("student_level"),
+            "message_count": len(state.get("messages", [])),
+            "mode": "ask",
+        },
+    )
+    
+    # Build context and system prompt
+    context = _build_ask_mode_context(state)
+    system_prompt = _build_ask_mode_system_prompt(state)
+    
+    # Get the user's question (last message)
+    user_messages = [m for m in state.get("messages", []) if isinstance(m, HumanMessage)]
+    if not user_messages:
+        logger.warning("No user message found for ask mode", extra={"thread_id": thread_id})
+        return {}
+    
+    user_question = user_messages[-1].content
+    
+    # Build the prompt with context
+    human_prompt = f"""## Conversation Context
+{context}
+
+## Student's Question
+{user_question}
+
+Please answer the student's question helpfully."""
+
+    messages: List[BaseMessage] = [
+        SystemMessage(content=system_prompt),
+        HumanMessage(content=human_prompt),
+    ]
+    
+    structured_llm = llm_response().with_structured_output(LLMAskResponse)
+    async with openai_limits():
+        response: LLMAskResponse = await structured_llm.ainvoke(messages)
+    
+    # Get ask_block_id from state or from the user message
+    ask_block_id = state.get("current_ask_block_id")
+    if not ask_block_id and user_messages:
+        ask_block_id = getattr(user_messages[-1], "additional_kwargs", {}).get("ask_block_id")
+    
+    # Create AI message with ask mode metadata
+    ai_message = AIMessage(
+        content=response.response,
+        additional_kwargs={
+            "mode": "ask",
+            "ask_block_id": ask_block_id,
+        },
+    )
+    
+    # Use tutor voice for TTS
+    voice = GENDER_TO_VOICE.get(state.get("tutor_gender", "female"), "shimmer")
+    
+    logger.info(
+        "Ask mode response generated",
+        extra={
+            "thread_id": thread_id,
+            "ask_block_id": ask_block_id,
+            "response_length": len(response.response),
+        },
+    )
+    
+    return {
+        "messages": [ai_message],
+        "pending_ai_audio_text": response.response,
+        "pending_ai_audio_voice": voice,
+        "pending_ai_audio_instructions": ASK_MODE_AUDIO_INSTRUCTIONS,
+    }
+
+
+def skip_correction(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
+    """
+    No-op node for ask mode to skip correction processing.
+    Clears any pending correction fields to prevent stale data.
+    """
+    return {
+        "pending_correction_message_id": "",
+        "pending_correction_audio_text": "",
+        "pending_correction_audio_voice": "",
+        "pending_correction_audio_instructions": None,
+    }
+
+
+def get_current_mode(state: ChatState) -> str:
+    """
+    Determine the current mode from state or from the last user message.
+    """
+    # Check state-level mode first
+    mode = state.get("current_mode")
+    if mode in ("practice", "ask"):
+        return mode
+    
+    # Fall back to checking the last user message
+    for msg in reversed(state.get("messages", [])):
+        if isinstance(msg, HumanMessage):
+            msg_mode = getattr(msg, "additional_kwargs", {}).get("mode")
+            if msg_mode in ("practice", "ask"):
+                return msg_mode
+            break
+    
+    return "practice"  # Default
+
+
+def should_summarize_practice(state: ChatState) -> bool:
+    """Check if practice mode messages need summarization."""
+    logger = get_logger(__name__)
+    
+    # Count only practice mode messages
+    practice_count = sum(
+        1 for m in state.get("messages", [])
+        if getattr(m, "additional_kwargs", {}).get("mode", "practice") == "practice"
+    )
+    
+    should = practice_count > PRACTICE_MESSAGES_BEFORE_SUMMARY
+    
+    if should:
+        logger.info(
+            "Practice summarization triggered",
+            extra={
+                "practice_count": practice_count,
+                "threshold": PRACTICE_MESSAGES_BEFORE_SUMMARY,
+            },
+        )
+    return should
+
+
+def should_summarize_ask(state: ChatState) -> bool:
+    """Check if ask mode messages need summarization."""
+    logger = get_logger(__name__)
+    
+    # Count only ask mode messages
+    ask_count = sum(
+        1 for m in state.get("messages", [])
+        if getattr(m, "additional_kwargs", {}).get("mode") == "ask"
+    )
+    
+    should = ask_count > ASK_MESSAGES_BEFORE_SUMMARY
+    
+    if should:
+        logger.info(
+            "Ask summarization triggered",
+            extra={
+                "ask_count": ask_count,
+                "threshold": ASK_MESSAGES_BEFORE_SUMMARY,
+            },
+        )
+    return should

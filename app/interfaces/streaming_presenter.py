@@ -2,8 +2,11 @@
 import asyncio
 import json
 import uuid
+import logging
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Dict, Any, Optional
+
+logger = logging.getLogger(__name__)
 
 FIELD_FOREIGN = "foreign_language_message"
 
@@ -42,12 +45,12 @@ async def consolidated_stream(
     Streaming contract:
 
     STREAMED (steady):
-      - assistant_start
-      - assistant_delta (foreign text only)
+      - assistant_start (includes mode, ask_block_id)
+      - assistant_delta (text only, includes mode, ask_block_id)
 
     EMITTED ONCE AFTER COMPLETION:
-      - assistant_end (final text + translation + audio_url)
-      - correction (final corrected payload + audio_url)
+      - assistant_end (final text + translation + audio_url + mode + ask_block_id)
+      - correction (final corrected payload + audio_url) - only for practice mode
 
     NEVER STREAMED:
       - correction deltas
@@ -69,6 +72,10 @@ async def consolidated_stream(
 
     assistant_started = False
     assistant_end_sent = False
+
+    # Mode tracking (from state or AI message)
+    current_mode: str = state.get("current_mode", "practice")
+    current_ask_block_id: Optional[str] = state.get("current_ask_block_id")
 
     # final payload buffers
     final_ai_text: Optional[str] = None
@@ -95,6 +102,8 @@ async def consolidated_stream(
                     "id": assistant_id,
                     "channel": "foreign",
                     "text": pending_foreign,
+                    "mode": current_mode,
+                    "ask_block_id": current_ask_block_id,
                 },
             )
             sent_foreign += pending_foreign
@@ -121,6 +130,8 @@ async def consolidated_stream(
                             "id": assistant_id,
                             "channel": "foreign",
                             "text": chunk,
+                            "mode": current_mode,
+                            "ask_block_id": current_ask_block_id,
                         },
                     )
 
@@ -135,6 +146,7 @@ async def consolidated_stream(
         nonlocal assistant_started, assistant_end_sent
         nonlocal final_ai_text, final_ai_translation, final_ai_audio_url
         nonlocal final_correction_payload
+        nonlocal current_mode, current_ask_block_id
 
 
         await _emit(q, "thread", {"thread_id": config["configurable"]["thread_id"]})
@@ -146,14 +158,20 @@ async def consolidated_stream(
                 meta = ev.get("metadata") or {}
                 node = meta.get("langgraph_node")
 
-                # ── AI generation ─────────────────────────────
+                # ── AI generation (practice mode) ─────────────
                 if node == "call_model":
                     if name == "on_chain_start" and not assistant_started:
                         assistant_started = True
+                        current_mode = "practice"
                         await _emit(
                             q,
                             "assistant_start",
-                            {"id": assistant_id, "node": "call_model"},
+                            {
+                                "id": assistant_id,
+                                "node": "call_model",
+                                "mode": current_mode,
+                                "ask_block_id": None,
+                            },
                         )
 
                     if name == "on_chain_end":
@@ -166,26 +184,68 @@ async def consolidated_stream(
                         except Exception:
                             pass
 
+                # ── AI generation (ask mode) ───────────────────
+                if node == "call_model_ask":
+                    if name == "on_chain_start" and not assistant_started:
+                        assistant_started = True
+                        current_mode = "ask"
+                        await _emit(
+                            q,
+                            "assistant_start",
+                            {
+                                "id": assistant_id,
+                                "node": "call_model_ask",
+                                "mode": current_mode,
+                                "ask_block_id": current_ask_block_id,
+                            },
+                        )
+
+                    if name == "on_chain_end":
+                        out = ev["data"]["output"]
+                        try:
+                            ai = out["messages"][0]
+                            final_ai_text = ai.content
+                            # Ask mode doesn't have translation
+                            final_ai_translation = None
+                            # Update ask_block_id from AI message if present
+                            ai_kwargs = _msg_additional_kwargs(ai)
+                            if ai_kwargs.get("ask_block_id"):
+                                current_ask_block_id = ai_kwargs["ask_block_id"]
+                            await _buffer_foreign(final_ai_text)
+                        except Exception:
+                            pass
+
                 # ── AI audio finished ─────────────────────────
                 if node == "generate_ai_audio" and name == "on_chain_end":
-                    out = (ev.get("data") or {}).get("output") or {}
-                    final_ai_audio_url = out.get("ai_audio_url") or out.get("audio_url") or final_ai_audio_url
+                    try:
+                        out = (ev.get("data") or {}).get("output")
+                        logger.debug(f"generate_ai_audio output type: {type(out)}, value: {out}")
+                        if isinstance(out, dict):
+                            final_ai_audio_url = out.get("ai_audio_url") or out.get("audio_url") or final_ai_audio_url
+                        else:
+                            logger.warning(f"generate_ai_audio output is not a dict: {type(out)} = {out}")
+                    except Exception as e:
+                        logger.exception(f"Error extracting AI audio URL: {e}")
 
 
 
-                # ── correction audio finished ─────────────────
+                # ── correction audio finished (practice mode only) ─────
                 if node == "generate_correction_audio" and name == "on_chain_end":
-                    out = ev["data"]["output"] or {}
-                    corr = out.get("corrections") or {}
-                    for target_id, payload in corr.items():
-                        if isinstance(payload, dict):
-                            final_correction_payload = {
-                                "target_id": target_id,
-                                "corrected_message": payload.get("corrected_message") or "",
-                                "translation": payload.get("translation") or "",
-                                "audio_url": payload.get("audio_url"),
-                                "corrected": bool(payload.get("corrected")),
-                            }
+                    try:
+                        out = (ev.get("data") or {}).get("output")
+                        if isinstance(out, dict):
+                            corr = out.get("corrections") or {}
+                            for target_id, payload in corr.items():
+                                if isinstance(payload, dict):
+                                    final_correction_payload = {
+                                        "target_id": target_id,
+                                        "corrected_message": payload.get("corrected_message") or "",
+                                        "translation": payload.get("translation") or "",
+                                        "audio_url": payload.get("audio_url"),
+                                        "corrected": bool(payload.get("corrected")),
+                                    }
+                    except Exception:
+                        pass  # Ignore errors extracting correction
 
             # ── final flush & emit ─────────────────────────
             await _flush_pending()
@@ -199,10 +259,13 @@ async def consolidated_stream(
                         "ai_message": final_ai_text,
                         "translation": final_ai_translation,
                         "audio_url": final_ai_audio_url,
+                        "mode": current_mode,
+                        "ask_block_id": current_ask_block_id,
                     },
                 )
 
-            if final_correction_payload:
+            # Only emit correction for practice mode
+            if final_correction_payload and current_mode == "practice":
                 await _emit(q, "correction", final_correction_payload)
 
             await _emit(q, "done", {"ok": True})

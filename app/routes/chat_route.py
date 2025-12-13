@@ -42,6 +42,10 @@ class ChatInput(BaseModel):
     # Optional extras
     tutor_gender: Optional[str] = Field(None, pattern="^(male|female)$")
     student_gender: Optional[str] = Field(None, pattern="^(male|female)$")
+    
+    # Chat mode: practice (default) or ask
+    mode: Optional[str] = Field("practice", pattern="^(practice|ask)$", description="Chat mode: 'practice' for language practice, 'ask' for meta questions")
+    ask_block_id: Optional[str] = Field(None, description="Block ID for grouping ask mode messages")
 
 
 # ---------- Dependencies ----------
@@ -114,14 +118,29 @@ def _build_state_from_fields(
     native_language: Optional[str] = None,
     tutor_gender: Optional[str] = None,
     student_gender: Optional[str] = None,
+    mode: Optional[str] = None,
+    ask_block_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Single canonical state builder for chat routes.
     Builds the state dictionary from input fields for graph execution.
     """
     state: Dict[str, Any] = {}
+    
+    # Determine the mode (default to practice)
+    current_mode = mode if mode in ("practice", "ask") else "practice"
+    
     if message is not None and message.strip() != "":
-        state["messages"] = [{"role": "user", "content": message}]
+        # Include mode and ask_block_id in message additional_kwargs
+        msg_kwargs: Dict[str, Any] = {"mode": current_mode}
+        if current_mode == "ask" and ask_block_id:
+            msg_kwargs["ask_block_id"] = ask_block_id
+        state["messages"] = [{
+            "role": "user",
+            "content": message,
+            "additional_kwargs": msg_kwargs
+        }]
+    
     if student_level is not None:
         state["student_level"] = student_level
     if foreign_language is not None:
@@ -132,6 +151,12 @@ def _build_state_from_fields(
         state["tutor_gender"] = tutor_gender
     if student_gender is not None:
         state["student_gender"] = student_gender
+    
+    # Set mode tracking in state
+    state["current_mode"] = current_mode
+    if current_mode == "ask" and ask_block_id:
+        state["current_ask_block_id"] = ask_block_id
+    
     return state
 
 # ---------- Routes ----------
@@ -237,6 +262,8 @@ async def chat_text(
         native_language=body.native_language,
         tutor_gender=body.tutor_gender,
         student_gender=body.student_gender,
+        mode=body.mode,
+        ask_block_id=body.ask_block_id,
     )
     
     # Get app resources and pass through config
@@ -265,6 +292,8 @@ async def chat_text(
                 "native_language": body.native_language,
                 "student_level": body.student_level,
                 "has_message": bool(body.message),
+                "mode": body.mode,
+                "ask_block_id": body.ask_block_id,
             }
         )
         async def event_generator() -> AsyncGenerator[str, None]:
@@ -345,6 +374,8 @@ async def chat_text(
                 "native_language": body.native_language,
                 "student_level": body.student_level,
                 "has_message": bool(body.message),
+                "mode": body.mode,
+                "ask_block_id": body.ask_block_id,
             }
         )
         result = await graph.ainvoke(state, config=config)
