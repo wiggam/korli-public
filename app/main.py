@@ -190,7 +190,7 @@ else:
         "http://127.0.0.1:5173",
         "http://127.0.0.1:4200",
         "http://127.0.0.1:8080",
-        "https://korli-fe.vercel.app", # FE Url
+        "https://korli.vercel.app", # FE Url
     ]
 
 app.add_middleware(
