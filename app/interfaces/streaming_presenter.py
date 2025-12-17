@@ -158,6 +158,60 @@ async def consolidated_stream(
                 meta = ev.get("metadata") or {}
                 node = meta.get("langgraph_node")
 
+                # ── Static greeting (pre-generated audio) ─────
+                if node == "static_greeting":
+                    if name == "on_chain_start" and not assistant_started:
+                        assistant_started = True
+                        current_mode = "practice"
+                        await _emit(
+                            q,
+                            "assistant_start",
+                            {
+                                "id": assistant_id,
+                                "node": "static_greeting",
+                                "mode": current_mode,
+                                "ask_block_id": None,
+                            },
+                        )
+
+                    if name == "on_chain_end":
+                        out = ev["data"]["output"]
+                        try:
+                            ai = out["messages"][0]
+                            final_ai_text = ai.content
+                            final_ai_translation = ai.additional_kwargs.get("translation")
+                            # Static greeting has pre-generated audio URL
+                            final_ai_audio_url = ai.additional_kwargs.get("audio_url")
+                            await _buffer_foreign(final_ai_text)
+                        except Exception:
+                            pass
+
+                # ── LLM greeting (dynamic audio) ───────────────
+                if node == "llm_greeting":
+                    if name == "on_chain_start" and not assistant_started:
+                        assistant_started = True
+                        current_mode = "practice"
+                        await _emit(
+                            q,
+                            "assistant_start",
+                            {
+                                "id": assistant_id,
+                                "node": "llm_greeting",
+                                "mode": current_mode,
+                                "ask_block_id": None,
+                            },
+                        )
+
+                    if name == "on_chain_end":
+                        out = ev["data"]["output"]
+                        try:
+                            ai = out["messages"][0]
+                            final_ai_text = ai.content
+                            final_ai_translation = ai.additional_kwargs.get("translation")
+                            await _buffer_foreign(final_ai_text)
+                        except Exception:
+                            pass
+
                 # ── AI generation (practice mode) ─────────────
                 if node == "call_model":
                     if name == "on_chain_start" and not assistant_started:
@@ -222,8 +276,8 @@ async def consolidated_stream(
                         logger.debug(f"generate_ai_audio output type: {type(out)}, value: {out}")
                         if isinstance(out, dict):
                             final_ai_audio_url = out.get("ai_audio_url") or out.get("audio_url") or final_ai_audio_url
-                        else:
-                            logger.warning(f"generate_ai_audio output is not a dict: {type(out)} = {out}")
+                        # Ignore routing strings (e.g., "end", "correct_response", "practice")
+                        # These are conditional edge return values, not node outputs
                     except Exception as e:
                         logger.exception(f"Error extracting AI audio URL: {e}")
 

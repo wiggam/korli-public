@@ -25,16 +25,16 @@ from app.services.concurrency import openai_limits
 from app.services.logging_config import get_logger
 
 
-def generate_initial_question(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
+def generate_static_greeting(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
     """
-    Generate the opening greeting for the conversation.
-    Uses pre-generated audio URL.
+    Generate the opening greeting for the conversation using static pre-defined greetings.
+    Uses pre-generated audio URL. Used when no user instructions are provided.
     """
     logger = get_logger(__name__)
     thread_id = config.get("configurable", {}).get("thread_id")
 
     logger.info(
-        "Generating initial question",
+        "Generating static greeting",
         extra={
             "thread_id": thread_id,
             "foreign_language": state["foreign_language"],
@@ -62,9 +62,62 @@ def generate_initial_question(state: ChatState, config: RunnableConfig) -> Dict[
         additional_kwargs={"translation": native_language_greeting, "audio_url": audio_url},
     )
 
-    logger.info("Initial question generated successfully", extra={"thread_id": thread_id})
+    logger.info("Static greeting generated successfully", extra={"thread_id": thread_id})
 
     return {"messages": [ai_message]}
+
+
+async def generate_llm_greeting(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
+    """
+    Generate an LLM-based greeting when user instructions are provided.
+    Sets up pending audio fields for dynamic audio generation.
+    """
+    logger = get_logger(__name__)
+    thread_id = config.get("configurable", {}).get("thread_id")
+
+    logger.info(
+        "Generating LLM greeting with user instructions",
+        extra={
+            "thread_id": thread_id,
+            "foreign_language": state["foreign_language"],
+            "native_language": state["native_language"],
+            "student_level": state["student_level"],
+            "has_instructions": bool(state.get("user_instructions")),
+        },
+    )
+
+    langfuse_client = config.get("configurable", {}).get("langfuse_client")
+
+    prompt_helper = ChatPromptHelper(
+        student_level=state["student_level"],
+        foreign_language=state["foreign_language"],
+        native_language=state["native_language"],
+        langfuse_client=langfuse_client,
+        user_instructions=state.get("user_instructions"),
+    )
+
+    system_prompt = prompt_helper.create_initial_greeting_prompt()
+    messages = [SystemMessage(content=system_prompt)]
+
+    structured_llm = llm_response().with_structured_output(LLMTurn)
+    async with openai_limits():
+        response: LLMTurn = await structured_llm.ainvoke(messages)
+
+    ai_message = AIMessage(
+        content=response.foreign_language_message,
+        additional_kwargs={"translation": response.native_language_message},
+    )
+
+    voice = GENDER_TO_VOICE.get(state.get("tutor_gender", "male"), "ash")
+
+    logger.info("LLM greeting generated successfully", extra={"thread_id": thread_id})
+
+    return {
+        "messages": [ai_message],
+        "pending_ai_audio_text": response.foreign_language_message,
+        "pending_ai_audio_voice": voice,
+        "pending_ai_audio_instructions": AI_AUDIO_INSTRUCTIONS,
+    }
 
 
 def _filter_practice_messages(messages: List[BaseMessage]) -> List[BaseMessage]:
@@ -78,6 +131,28 @@ def _filter_practice_messages(messages: List[BaseMessage]) -> List[BaseMessage]:
         if msg_mode != "ask":
             practice_messages.append(msg)
     return practice_messages
+
+
+def _strip_metadata_for_llm(messages: List[BaseMessage]) -> List[BaseMessage]:
+    """
+    Create clean copies of messages for LLM invocation.
+    Strips additional_kwargs (mode, translation, audio_url, ask_block_id) 
+    to reduce token usage and prevent confusion.
+    
+    Only the message content and role are preserved.
+    """
+    clean_messages = []
+    for msg in messages:
+        if isinstance(msg, AIMessage):
+            clean_messages.append(AIMessage(content=msg.content))
+        elif isinstance(msg, HumanMessage):
+            clean_messages.append(HumanMessage(content=msg.content))
+        elif isinstance(msg, SystemMessage):
+            clean_messages.append(SystemMessage(content=msg.content))
+        else:
+            # For other message types, just append as-is
+            clean_messages.append(msg)
+    return clean_messages
 
 
 async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]:
@@ -116,19 +191,23 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
         foreign_language=state["foreign_language"],
         native_language=state["native_language"],
         langfuse_client=langfuse_client,
+        user_instructions=state.get("user_instructions"),
     )
     
     # Use practice_summary if available, fall back to legacy summary
     summary: str = state.get("practice_summary") or state.get("summary", "")
 
+    # Strip metadata from messages before sending to LLM (reduces tokens, prevents confusion)
+    clean_practice_messages = _strip_metadata_for_llm(practice_messages)
+    
     if summary:
         summary_message: str = prompt_helper.create_summary_message(summary, len(practice_messages))
         messages: List[BaseMessage] = [
             SystemMessage(content=prompt_helper.system_prompt),
             HumanMessage(content=summary_message),
-        ] + practice_messages
+        ] + clean_practice_messages
     else:
-        messages: List[BaseMessage] = [SystemMessage(content=prompt_helper.system_prompt)] + practice_messages
+        messages: List[BaseMessage] = [SystemMessage(content=prompt_helper.system_prompt)] + clean_practice_messages
 
     structured_llm = llm_response().with_structured_output(LLMTurn)
     async with openai_limits():
@@ -328,6 +407,7 @@ async def correct_response(state: ChatState, config: RunnableConfig) -> Dict[str
         foreign_language=state["foreign_language"],
         native_language=state["native_language"],
         langfuse_client=langfuse_client,
+        user_instructions=state.get("user_instructions"),
     )
 
     # Find the last HumanMessage (user's message to correct)

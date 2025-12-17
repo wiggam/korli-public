@@ -42,6 +42,7 @@ class ChatInput(BaseModel):
     # Optional extras
     tutor_gender: Optional[str] = Field(None, pattern="^(male|female)$")
     student_gender: Optional[str] = Field(None, pattern="^(male|female)$")
+    user_instructions: Optional[str] = Field(None, description="Custom instructions from the user to customize tutor behavior")
     
     # Chat mode: practice (default) or ask
     mode: Optional[str] = Field("practice", pattern="^(practice|ask)$", description="Chat mode: 'practice' for language practice, 'ask' for meta questions")
@@ -118,6 +119,7 @@ def _build_state_from_fields(
     native_language: Optional[str] = None,
     tutor_gender: Optional[str] = None,
     student_gender: Optional[str] = None,
+    user_instructions: Optional[str] = None,
     mode: Optional[str] = None,
     ask_block_id: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -151,6 +153,8 @@ def _build_state_from_fields(
         state["tutor_gender"] = tutor_gender
     if student_gender is not None:
         state["student_gender"] = student_gender
+    if user_instructions is not None:
+        state["user_instructions"] = user_instructions
     
     # Set mode tracking in state
     state["current_mode"] = current_mode
@@ -262,6 +266,7 @@ async def chat_text(
         native_language=body.native_language,
         tutor_gender=body.tutor_gender,
         student_gender=body.student_gender,
+        user_instructions=body.user_instructions,
         mode=body.mode,
         ask_block_id=body.ask_block_id,
     )

@@ -1,21 +1,22 @@
 
-from typing import Tuple, List
+from typing import Tuple, List, Optional
 from langchain_core.messages import BaseMessage
 from langfuse import Langfuse
 
 from app.features.prompts.level_information import level_information
-from app.features.prompts.langfuse_prompt import LangfusePrompt
+from app.features.prompts.langfuse_prompt import get_prompt_provider
 
 
 class ChatPromptHelper:
-  def __init__(self, student_level: str, foreign_language: str, native_language: str, langfuse_client: Langfuse):
-    # Load Langfuse prompts (leverages SDK's 60s cache for freshness)
-    self.langfuse_prompts = LangfusePrompt(langfuse_client)
+  def __init__(self, student_level: str, foreign_language: str, native_language: str, langfuse_client: Optional[Langfuse] = None, user_instructions: Optional[str] = None):
+    # Load prompts from Langfuse or local files based on USE_LOCAL_PROMPTS env var
+    self.langfuse_prompts = get_prompt_provider(langfuse_client)
 
     # Variables (assume these are already validated by the calling code)
     self.student_level = student_level
     self.foreign_language = foreign_language
     self.native_language = native_language
+    self.user_instructions = user_instructions or "No specific instructions provided."
 
     # Level Information    
     self.level_information = level_information[self.student_level]
@@ -27,7 +28,6 @@ class ChatPromptHelper:
 
     # Create the prompts
     self.system_prompt = self.create_system_prompt()
-    self.human_initial_prompt = self.create_human_initial_prompt()
     self.system_correction_prompt = self.create_system_correction_prompt()
     
 
@@ -46,17 +46,26 @@ class ChatPromptHelper:
       level_description=self.level_description,
       student_level_requirements=self.student_level_requirements,
       sentence_number=self.sentence_number,
-      native_language=self.native_language
+      native_language=self.native_language,
+      user_instructions=self.user_instructions
     )
 
-  def create_human_initial_prompt(self) -> str:
-    """Create the initial human prompt with all placeholders replaced"""
-    return self.langfuse_prompts.human_initial_prompt.prompt.format(
-      student_level=self.student_level,
+  def create_initial_greeting_prompt(self) -> str:
+    """
+    Create system prompt for LLM-generated initial greeting.
+    Used when generating the opening question for a new conversation.
+    
+    Returns:
+      The system prompt string
+    """
+    return self.langfuse_prompts.system_initial_greeting_prompt.prompt.format(
       foreign_language=self.foreign_language,
+      student_level=self.student_level,
       level_description=self.level_description,
-      sentence_length=str(self.sentence_length),
-      native_language=self.native_language
+      student_level_requirements=self.student_level_requirements,
+      sentence_number=self.sentence_number,
+      native_language=self.native_language,
+      user_instructions=self.user_instructions
     )
 
   def create_summary_prompts(self, summary_length: int, messages_to_summarize: List[BaseMessage], existing_summary: str = "") -> Tuple[str, str]:
@@ -105,7 +114,8 @@ class ChatPromptHelper:
     return self.langfuse_prompts.system_response_correction.prompt.format(
       foreign_language=self.foreign_language,
       native_language=self.native_language,
-      student_level=self.student_level
+      student_level=self.student_level,
+      user_instructions=self.user_instructions
     )
 
   def create_human_correction_prompt(self, message: BaseMessage) -> str:

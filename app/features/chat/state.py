@@ -32,6 +32,7 @@ class ChatState(MessagesState):
     native_language: Annotated[Optional[str], preserve_existing]
     tutor_gender: Annotated[Optional[Literal["male", "female"]], preserve_existing]
     student_gender: Annotated[Optional[Literal["male", "female"]], preserve_existing]
+    user_instructions: Annotated[Optional[str], preserve_existing]
 
     # Mode tracking
     current_mode: Annotated[Optional[ChatMode], preserve_existing]

@@ -7,7 +7,8 @@ from langgraph.graph import StateGraph, END, START
 from app.features.chat.state import ChatState
 from app.features.prompts.chat.prompt_utils import ChatPromptHelper
 from app.features.chat.nodes import (
-    generate_initial_question,
+    generate_static_greeting,
+    generate_llm_greeting,
     call_model,
     call_model_ask,
     should_summarize,
@@ -129,18 +130,24 @@ def fanin_after_processing(state: ChatState) -> Dict[str, Any]:
     return {}
 
 
-def route_after_init_with_mode(state: ChatState) -> Literal["generate_initial_question", "practice", "ask"]:
+def route_after_init_with_mode(state: ChatState) -> Literal["static_greeting", "llm_greeting", "practice", "ask"]:
     """
     Combined routing after initialization:
-    - No messages: generate initial question
+    - No messages + no user instructions: static greeting (fast, pre-generated audio)
+    - No messages + has user instructions: LLM greeting (personalized, dynamic audio)
     - Has messages: route by mode (practice or ask)
     """
     logger = get_logger(__name__)
     has_messages = len(state.get("messages", [])) > 0
     
     if not has_messages:
-        logger.debug("Routing to initial question (no messages)")
-        return "generate_initial_question"
+        user_instructions = (state.get("user_instructions") or "").strip()
+        if user_instructions:
+            logger.debug("Routing to LLM greeting (has user instructions)")
+            return "llm_greeting"
+        else:
+            logger.debug("Routing to static greeting (no user instructions)")
+            return "static_greeting"
     
     mode = get_current_mode(state)
     logger.debug(
@@ -150,12 +157,38 @@ def route_after_init_with_mode(state: ChatState) -> Literal["generate_initial_qu
     return mode
 
 
+def route_after_ai_audio(state: ChatState) -> Literal["end", "correct_response", "skip_correction"]:
+    """
+    Route after AI audio generation:
+    - If only 1 message (AI greeting): end the graph
+    - If more messages + practice mode: go to correction
+    - If more messages + ask mode: skip correction
+    """
+    logger = get_logger(__name__)
+    messages = state.get("messages", [])
+    
+    # If only 1 message, this is the initial greeting - end the graph
+    if len(messages) == 1:
+        logger.debug("Routing to END after greeting audio")
+        return "end"
+    
+    # Otherwise, route based on mode for conversation
+    mode = get_current_mode(state)
+    if mode == "ask":
+        logger.debug("Routing to skip_correction (ask mode)")
+        return "skip_correction"
+    else:
+        logger.debug("Routing to correct_response (practice mode)")
+        return "correct_response"
+
+
 def create_chat_graph():
     workflow = StateGraph(ChatState)
 
     # Core nodes
     workflow.add_node("initialize_state", initialize_state)
-    workflow.add_node("generate_initial_question", generate_initial_question)
+    workflow.add_node("static_greeting", generate_static_greeting)
+    workflow.add_node("llm_greeting", generate_llm_greeting)
     
     # Practice mode nodes
     workflow.add_node("call_model", call_model)
@@ -175,19 +208,26 @@ def create_chat_graph():
     # Start -> Initialize
     workflow.add_edge(START, "initialize_state")
 
-    # After init: either generate greeting OR route by mode to appropriate model node
+    # After init: route based on messages and user instructions
+    # - No messages + no instructions: static greeting (fast, pre-generated audio)
+    # - No messages + has instructions: LLM greeting (personalized, needs audio generation)
+    # - Has messages: route by mode (practice or ask)
     workflow.add_conditional_edges(
         "initialize_state",
         route_after_init_with_mode,
         {
-            "generate_initial_question": "generate_initial_question",
+            "static_greeting": "static_greeting",
+            "llm_greeting": "llm_greeting",
             "practice": "call_model",
             "ask": "call_model_ask",
         },
     )
     
-    # Initial question ends the graph (no user message yet)
-    workflow.add_edge("generate_initial_question", END)
+    # Static greeting ends immediately (uses pre-generated audio)
+    workflow.add_edge("static_greeting", END)
+    
+    # LLM greeting needs dynamic audio generation
+    workflow.add_edge("llm_greeting", "generate_ai_audio")
 
     # Practice mode flow: call_model -> generate_ai_audio
     workflow.add_edge("call_model", "generate_ai_audio")
@@ -195,13 +235,17 @@ def create_chat_graph():
     # Ask mode flow: call_model_ask -> generate_ai_audio (no correction)
     workflow.add_edge("call_model_ask", "generate_ai_audio")
     
-    # After AI audio, check mode to decide correction path
+    # After AI audio, route based on context:
+    # - Initial greeting (1 message): END
+    # - Practice mode: correct_response
+    # - Ask mode: skip_correction
     workflow.add_conditional_edges(
         "generate_ai_audio",
-        lambda state: get_current_mode(state),
+        route_after_ai_audio,
         {
-            "practice": "correct_response",
-            "ask": "skip_correction",
+            "end": END,
+            "correct_response": "correct_response",
+            "skip_correction": "skip_correction",
         },
     )
     
