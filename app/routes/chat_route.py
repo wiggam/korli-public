@@ -35,7 +35,7 @@ class ChatInput(BaseModel):
     stream: bool = Field(False, description="Whether to stream the response")
 
     # Initialization params used by initialize_state in your graph
-    foreign_language: str = Field(..., description="Foreign language full name, e.g. 'Russian'")
+    foreign_language: Optional[str] = Field(None, description="Foreign language full name, e.g. 'Russian' (optional, auto-detected for STT)")
     native_language: Optional[str] = None
     student_level: Optional[str] = None
 
@@ -71,21 +71,16 @@ def get_app_resources(request: Request):
 def validate_init(body: ChatInput = Body(...)) -> ChatInput:
     """
     Enforce validation rules:
-      1) First turn (no thread_id + no message): requires student_level, foreign_language, native_language
+      1) First turn (no thread_id + no message): requires student_level, native_language (foreign_language optional)
       2) Subsequent turns (with thread_id): requires a non-empty message
     """
     has_message = body.message is not None and body.message.strip() != ""
-
-    # Always require foreign_language
-    if not body.foreign_language:
-        raise HTTPException(status_code=422, detail="foreign_language is required")
 
     # Case 1: first turn init
     if not body.thread_id and not has_message:
         missing = [
             name for name, val in [
                 ("student_level", body.student_level),
-                ("foreign_language", body.foreign_language),
                 ("native_language", body.native_language),
             ] if not val
         ]
@@ -113,7 +108,7 @@ def _new_thread_id() -> str:
 
 def _build_state_from_fields(
     *,
-    foreign_language: str,
+    foreign_language: Optional[str] = None,
     message: Optional[str] = None,
     student_level: Optional[str] = None,
     native_language: Optional[str] = None,
@@ -169,20 +164,20 @@ def _build_state_from_fields(
 async def transcribe(
     request: Request,
     audio_file: UploadFile = File(..., description="Audio file (webm/mp3/wav) to transcribe"),
-    foreign_language: str = Form(..., description="Foreign language full name, e.g. 'Russian'"),
+    foreign_language: Optional[str] = Form(None, description="Foreign language full name, e.g. 'Russian' (optional, auto-detected if not provided)"),
 ):
     """
     Transcribe audio to text endpoint:
     
     Accepts an audio file and returns the transcribed text.
-    The foreign_language parameter helps improve transcription accuracy.
+    The foreign_language parameter is optional - if not provided, language will be auto-detected.
     
     Returns JSON with the transcribed text and detected language code.
     """
     logger.info(
         "Transcription request received",
         extra={
-            "foreign_language": foreign_language,
+            "foreign_language": foreign_language or "auto-detect",
             "content_type": audio_file.content_type,
         }
     )
@@ -200,16 +195,17 @@ async def transcribe(
         )
         raise HTTPException(status_code=413, detail="Audio file too large")
     
-    # Get language code for transcription
+    # Get language code for transcription (None enables auto-detection)
     lang_code = None
-    try:
-        lang_code = get_language_code(foreign_language.lower().capitalize())
-    except Exception as e:
-        logger.warning(
-            "Failed to get language code for transcription",
-            extra={"foreign_language": foreign_language, "error": str(e)}
-        )
-        lang_code = None
+    if foreign_language:
+        try:
+            lang_code = get_language_code(foreign_language.lower().capitalize())
+        except Exception as e:
+            logger.warning(
+                "Failed to get language code for transcription, will auto-detect",
+                extra={"foreign_language": foreign_language, "error": str(e)}
+            )
+            lang_code = None
     
     # Get openai session for transcription
     openai_session = request.app.state.openai_session
@@ -228,7 +224,7 @@ async def transcribe(
         logger.info(
             "Transcription completed successfully",
             extra={
-                "foreign_language": foreign_language,
+                "foreign_language": foreign_language or "auto-detect",
                 "language_code": lang_code,
                 "transcript_length": len(transcript),
             }
@@ -243,7 +239,7 @@ async def transcribe(
     except Exception as e:
         logger.error(
             "Transcription failed",
-            extra={"foreign_language": foreign_language, "error": str(e)},
+            extra={"foreign_language": foreign_language or "auto-detect", "error": str(e)},
             exc_info=True
         )
         raise HTTPException(

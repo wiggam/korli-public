@@ -22,11 +22,11 @@ class ChatInitializationInput(BaseModel):
         description="CEFR language proficiency level (A1=Beginner, C2=Proficient)"
     )
     
-    foreign_language: str = Field(
-        ...,
+    foreign_language: Optional[str] = Field(
+        None,
         min_length=2,
         max_length=50,
-        description="Language the student is learning (e.g., 'Spanish (Spain)', 'French')"
+        description="Language the student is learning (e.g., 'Spanish (Spain)', 'French'). Optional - auto-detected for STT."
     )
     
     native_language: str = Field(
@@ -43,8 +43,10 @@ class ChatInitializationInput(BaseModel):
     
     @field_validator('foreign_language', 'native_language')
     @classmethod
-    def validate_language_support(cls, v: str) -> str:
+    def validate_language_support(cls, v: Optional[str]) -> Optional[str]:
         """Validate that the language is supported by the system"""
+        if v is None:
+            return v
         return validate_language(v)
 
     class Config:
