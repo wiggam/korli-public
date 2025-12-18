@@ -62,3 +62,14 @@ class LangfusePrompt:
     @property
     def system_translation_prompt(self):
         return self.get("translation/system_translation_prompt")
+
+
+def get_prompt_provider(langfuse_client: Langfuse) -> LangfusePrompt:
+    """
+    Factory function to get the prompt provider.
+    
+    Requires a valid Langfuse client.
+    """
+    if langfuse_client is None:
+        raise ValueError("langfuse_client is required")
+    return LangfusePrompt(langfuse_client)
