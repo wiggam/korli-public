@@ -4,13 +4,10 @@ from langchain_core.messages import BaseMessage
 from langfuse import Langfuse
 
 from app.features.prompts.level_information import level_information
-from app.features.prompts.langfuse_prompt import get_prompt_provider
 
 
 class ChatPromptHelper:
   def __init__(self, student_level: str, foreign_language: str, native_language: str, langfuse_client: Optional[Langfuse] = None, user_instructions: Optional[str] = None):
-    # Load prompts from Langfuse or local files based on USE_LOCAL_PROMPTS env var
-    self.langfuse_prompts = get_prompt_provider(langfuse_client)
 
     # Variables (assume these are already validated by the calling code)
     self.student_level = student_level

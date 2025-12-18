@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from typing import Dict, Any, Optional, Union
-from langfuse import Langfuse, observe
+from langfuse import Langfuse, observe  # type: ignore
 
 
 class LangfusePrompt:
