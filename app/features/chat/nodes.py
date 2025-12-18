@@ -4,7 +4,7 @@ from typing import Dict, Any, List, Optional
 from langchain_core.messages import SystemMessage, HumanMessage, RemoveMessage, BaseMessage, AIMessage
 from langchain_core.runnables import RunnableConfig
 
-from app.services.llm import llm_response, llm_summary, llm_response_correction
+from app.services.llm import llm_response, llm_summary, llm_response_correction, llm_translation
 from app.features.chat.state import ChatState, CorrectionRecord
 from app.features.chat.config import (
     MESSAGES_BEFORE_SUMMARY,
@@ -19,7 +19,7 @@ from app.features.chat.config import (
     ASK_MODE_AUDIO_INSTRUCTIONS,
 )
 from app.features.prompts.chat.prompt_utils import ChatPromptHelper
-from app.features.chat.models import LLMTurn, LLMSummary, LLMResponseCorrection, LLMAskResponse
+from app.features.chat.models import LLMSummary, LLMResponseCorrection, LLMTranslation
 from app.services.language_validation import get_language_greeting, get_language_topic, get_greeting_audio_url
 from app.services.concurrency import openai_limits
 from app.services.logging_config import get_logger
@@ -71,6 +71,10 @@ async def generate_llm_greeting(state: ChatState, config: RunnableConfig) -> Dic
     """
     Generate an LLM-based greeting when user instructions are provided.
     Sets up pending audio fields for dynamic audio generation.
+    
+    Uses streaming-friendly approach:
+    1. First call: Get raw foreign language response (no structured output)
+    2. Second call: Get translation using structured output
     """
     logger = get_logger(__name__)
     thread_id = config.get("configurable", {}).get("thread_id")
@@ -96,16 +100,27 @@ async def generate_llm_greeting(state: ChatState, config: RunnableConfig) -> Dic
         user_instructions=state.get("user_instructions"),
     )
 
+    # First call: Get raw foreign language response (streaming-friendly)
     system_prompt = prompt_helper.create_initial_greeting_prompt()
     messages = [SystemMessage(content=system_prompt)]
 
-    structured_llm = llm_response().with_structured_output(LLMTurn)
+    llm = llm_response()
     async with openai_limits():
-        response: LLMTurn = await structured_llm.ainvoke(messages)
+        response = await llm.ainvoke(messages)
+    
+    foreign_language_message = response.content
+
+    # Second call: Get translation using structured output
+    translation_prompt = prompt_helper.create_translation_prompt(foreign_language_message)
+    translation_messages = [SystemMessage(content=translation_prompt)]
+    
+    translation_llm = llm_translation().with_structured_output(LLMTranslation)
+    async with openai_limits():
+        translation_response: LLMTranslation = await translation_llm.ainvoke(translation_messages)
 
     ai_message = AIMessage(
-        content=response.foreign_language_message,
-        additional_kwargs={"translation": response.native_language_message},
+        content=foreign_language_message,
+        additional_kwargs={"translation": translation_response.translation},
     )
 
     voice = GENDER_TO_VOICE.get(state.get("tutor_gender", "male"), "ash")
@@ -114,7 +129,7 @@ async def generate_llm_greeting(state: ChatState, config: RunnableConfig) -> Dic
 
     return {
         "messages": [ai_message],
-        "pending_ai_audio_text": response.foreign_language_message,
+        "pending_ai_audio_text": foreign_language_message,
         "pending_ai_audio_voice": voice,
         "pending_ai_audio_instructions": AI_AUDIO_INSTRUCTIONS,
     }
@@ -161,6 +176,10 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
 
     Audio generation is split into its own node.
     This node sets pending_ai_audio_* fields.
+    
+    Uses streaming-friendly approach:
+    1. First call: Get raw foreign language response (no structured output)
+    2. Second call: Get translation using structured output
     
     Note: Only practice mode messages are sent to the LLM to keep the
     conversation focused. Ask mode messages are filtered out.
@@ -209,20 +228,31 @@ async def call_model(state: ChatState, config: RunnableConfig) -> Dict[str, Any]
     else:
         messages: List[BaseMessage] = [SystemMessage(content=prompt_helper.system_prompt)] + clean_practice_messages
 
-    structured_llm = llm_response().with_structured_output(LLMTurn)
+    # First call: Get raw foreign language response (streaming-friendly)
+    llm = llm_response()
     async with openai_limits():
-        response: LLMTurn = await structured_llm.ainvoke(messages)
+        response = await llm.ainvoke(messages)
+    
+    foreign_language_message = response.content
+
+    # Second call: Get translation using structured output
+    translation_prompt = prompt_helper.create_translation_prompt(foreign_language_message)
+    translation_messages = [SystemMessage(content=translation_prompt)]
+    
+    translation_llm = llm_translation().with_structured_output(LLMTranslation)
+    async with openai_limits():
+        translation_response: LLMTranslation = await translation_llm.ainvoke(translation_messages)
 
     ai_message = AIMessage(
-        content=response.foreign_language_message,
-        additional_kwargs={"translation": response.native_language_message},
+        content=foreign_language_message,
+        additional_kwargs={"translation": translation_response.translation},
     )
 
     voice = GENDER_TO_VOICE.get(state.get("tutor_gender", "male"), "ash")
 
     return {
         "messages": [ai_message],
-        "pending_ai_audio_text": response.foreign_language_message,
+        "pending_ai_audio_text": foreign_language_message,
         "pending_ai_audio_voice": voice,
         "pending_ai_audio_instructions": AI_AUDIO_INSTRUCTIONS,
     }
@@ -550,6 +580,9 @@ async def call_model_ask(state: ChatState, config: RunnableConfig) -> Dict[str, 
     - Can respond in any language
     - Has access to full conversation context including corrections
     - No structured foreign/native language format
+    - No translation needed (response can be in any language)
+    
+    Uses streaming-friendly approach with no structured output.
     """
     logger = get_logger(__name__)
     thread_id = config.get("configurable", {}).get("thread_id")
@@ -592,9 +625,12 @@ Please answer the student's question helpfully."""
         HumanMessage(content=human_prompt),
     ]
     
-    structured_llm = llm_response().with_structured_output(LLMAskResponse)
+    # Use raw LLM call (streaming-friendly, no structured output)
+    llm = llm_response()
     async with openai_limits():
-        response: LLMAskResponse = await structured_llm.ainvoke(messages)
+        response = await llm.ainvoke(messages)
+    
+    response_text = response.content
     
     # Get ask_block_id from state or from the user message
     ask_block_id = state.get("current_ask_block_id")
@@ -603,7 +639,7 @@ Please answer the student's question helpfully."""
     
     # Create AI message with ask mode metadata
     ai_message = AIMessage(
-        content=response.response,
+        content=response_text,
         additional_kwargs={
             "mode": "ask",
             "ask_block_id": ask_block_id,
@@ -618,13 +654,13 @@ Please answer the student's question helpfully."""
         extra={
             "thread_id": thread_id,
             "ask_block_id": ask_block_id,
-            "response_length": len(response.response),
+            "response_length": len(response_text),
         },
     )
     
     return {
         "messages": [ai_message],
-        "pending_ai_audio_text": response.response,
+        "pending_ai_audio_text": response_text,
         "pending_ai_audio_voice": voice,
         "pending_ai_audio_instructions": ASK_MODE_AUDIO_INSTRUCTIONS,
     }

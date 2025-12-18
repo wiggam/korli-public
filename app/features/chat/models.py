@@ -44,3 +44,8 @@ class LLMResponseCorrection(BaseModel):
     corrected_foreign_language: str = Field(..., description="The corrected message in the foreign language, or an empty string if the response was correct")
     native_language_message: str = Field(..., description="The corrected message in the native language")
     corrected: bool = Field(..., description="True if the response was corrected, False otherwise")
+
+
+class LLMTranslation(BaseModel):
+    """Translation of a message to the student's native language"""
+    translation: str = Field(..., description="The translated text")

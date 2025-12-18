@@ -126,3 +126,11 @@ class ChatPromptHelper:
       native_language=self.native_language,
       student_level=self.student_level
     )
+
+  def create_translation_prompt(self, text: str) -> str:
+    """Create prompt for translating AI response to native language"""
+    return self.langfuse_prompts.system_translation_prompt.prompt.format(
+      foreign_language=self.foreign_language,
+      native_language=self.native_language,
+      text=text
+    )

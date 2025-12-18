@@ -37,3 +37,8 @@ def llm_summary(**kwargs) -> ChatOpenAI:
 def llm_response_correction(**kwargs) -> ChatOpenAI:
     """Model for response correction."""
     return get_llm(_RESPONSE_CORRECTION_MODEL, **kwargs)
+
+
+def llm_translation(**kwargs) -> ChatOpenAI:
+    """Model for translation tasks. Uses fast model since translation is simple."""
+    return get_llm(_SUMMARY_MODEL, **kwargs)

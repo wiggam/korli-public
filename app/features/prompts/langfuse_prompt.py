@@ -1,7 +1,8 @@
 # app/features/prompts/langfuse_prompt.py
 from __future__ import annotations
 
-from typing import Dict, Any
+import os
+from typing import Dict, Any, Optional, Union
 from langfuse import Langfuse, observe
 
 
@@ -58,13 +59,6 @@ class LangfusePrompt:
     def human_summary_without_existing_prompt(self):
         return self.get("summary/create_summary/human_summary_without_existing_prompt")
 
-
-def get_prompt_provider(langfuse_client: Langfuse) -> LangfusePrompt:
-    """
-    Factory function to get the prompt provider.
-    
-    Requires a valid Langfuse client - local prompts are not supported in production.
-    """
-    if langfuse_client is None:
-        raise ValueError("langfuse_client is required - local prompts are not supported in production")
-    return LangfusePrompt(langfuse_client)
+    @property
+    def system_translation_prompt(self):
+        return self.get("translation/system_translation_prompt")

@@ -153,5 +153,6 @@ app/features/prompts/chat/chat_system/
 app/features/prompts/chat/initial_question/
 app/features/prompts/chat/response_correction/
 app/features/prompts/chat/summary/
+app/features/prompts/chat/translation/
 scripts/
 cursor-reviews/

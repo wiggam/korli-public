@@ -85,10 +85,13 @@ async def consolidated_stream(
 
     async def _buffer_foreign(full_text: str):
         nonlocal pending_foreign, sent_foreign
-        if len(full_text) <= len(sent_foreign):
-            return
         async with pending_lock:
-            pending_foreign += full_text[len(sent_foreign):]
+            # Calculate total processed = sent + pending (to avoid duplicates)
+            total_processed = len(sent_foreign) + len(pending_foreign)
+            if len(full_text) <= total_processed:
+                return
+            # Only add truly new text
+            pending_foreign += full_text[total_processed:]
 
     async def _flush_pending():
         nonlocal sent_foreign, pending_foreign
@@ -148,6 +151,14 @@ async def consolidated_stream(
         nonlocal final_correction_payload
         nonlocal current_mode, current_ask_block_id
 
+        # Track which nodes we're streaming from (for real-time token streaming)
+        streaming_nodes = {"call_model", "call_model_ask", "llm_greeting"}
+        # Track accumulated streamed text
+        streamed_text = ""
+        # Track if we've completed streaming the primary response (to ignore translation LLM calls)
+        primary_response_complete = False
+        # Track the run_id of the first LLM call to only stream from it
+        streaming_run_id: Optional[str] = None
 
         await _emit(q, "thread", {"thread_id": config["configurable"]["thread_id"]})
         flusher_task = asyncio.create_task(steady_flusher())
@@ -157,6 +168,36 @@ async def consolidated_stream(
                 name = ev.get("event") or ev.get("name")
                 meta = ev.get("metadata") or {}
                 node = meta.get("langgraph_node")
+                run_id = ev.get("run_id")
+
+                # ── Track when primary LLM response starts ─────
+                if name == "on_chat_model_start" and node in streaming_nodes and not primary_response_complete:
+                    if streaming_run_id is None:
+                        # This is the first (primary) LLM call - track its run_id
+                        streaming_run_id = run_id
+
+                # ── Track when primary LLM response ends ─────
+                if name == "on_chat_model_end" and node in streaming_nodes:
+                    if run_id == streaming_run_id:
+                        # The primary response LLM call has completed
+                        # Stop accepting tokens (translation call will follow)
+                        primary_response_complete = True
+
+                # ── Real-time token streaming from LLM ─────────
+                # Only capture tokens from the PRIMARY LLM call (not translation)
+                if name == "on_chat_model_stream" and node in streaming_nodes:
+                    # Only stream if this is the primary response call
+                    if not primary_response_complete and run_id == streaming_run_id:
+                        try:
+                            chunk = ev.get("data", {}).get("chunk")
+                            if chunk:
+                                # Extract token content from AIMessageChunk
+                                token = getattr(chunk, "content", "") or ""
+                                if token:
+                                    streamed_text += token
+                                    await _buffer_foreign(streamed_text)
+                        except Exception:
+                            pass
 
                 # ── Static greeting (pre-generated audio) ─────
                 if node == "static_greeting":
@@ -191,6 +232,10 @@ async def consolidated_stream(
                     if name == "on_chain_start" and not assistant_started:
                         assistant_started = True
                         current_mode = "practice"
+                        # Reset streaming state for new node
+                        streamed_text = ""
+                        primary_response_complete = False
+                        streaming_run_id = None
                         await _emit(
                             q,
                             "assistant_start",
@@ -208,7 +253,9 @@ async def consolidated_stream(
                             ai = out["messages"][0]
                             final_ai_text = ai.content
                             final_ai_translation = ai.additional_kwargs.get("translation")
-                            await _buffer_foreign(final_ai_text)
+                            # Only buffer if we didn't stream (fallback)
+                            if not streamed_text:
+                                await _buffer_foreign(final_ai_text)
                         except Exception:
                             pass
 
@@ -217,6 +264,10 @@ async def consolidated_stream(
                     if name == "on_chain_start" and not assistant_started:
                         assistant_started = True
                         current_mode = "practice"
+                        # Reset streaming state for new node
+                        streamed_text = ""
+                        primary_response_complete = False
+                        streaming_run_id = None
                         await _emit(
                             q,
                             "assistant_start",
@@ -234,7 +285,9 @@ async def consolidated_stream(
                             ai = out["messages"][0]
                             final_ai_text = ai.content
                             final_ai_translation = ai.additional_kwargs.get("translation")
-                            await _buffer_foreign(final_ai_text)
+                            # Only buffer if we didn't stream (fallback)
+                            if not streamed_text:
+                                await _buffer_foreign(final_ai_text)
                         except Exception:
                             pass
 
@@ -243,6 +296,10 @@ async def consolidated_stream(
                     if name == "on_chain_start" and not assistant_started:
                         assistant_started = True
                         current_mode = "ask"
+                        # Reset streaming state for new node
+                        streamed_text = ""
+                        primary_response_complete = False
+                        streaming_run_id = None
                         await _emit(
                             q,
                             "assistant_start",
@@ -265,7 +322,9 @@ async def consolidated_stream(
                             ai_kwargs = _msg_additional_kwargs(ai)
                             if ai_kwargs.get("ask_block_id"):
                                 current_ask_block_id = ai_kwargs["ask_block_id"]
-                            await _buffer_foreign(final_ai_text)
+                            # Only buffer if we didn't stream (fallback)
+                            if not streamed_text:
+                                await _buffer_foreign(final_ai_text)
                         except Exception:
                             pass
 
